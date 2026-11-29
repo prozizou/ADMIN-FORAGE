@@ -13,7 +13,7 @@ const P = window.ForageContext.paths();
 // ✅ Lecture protégée (délai maximal + nouvelles tentatives, voir sync.js) : plus de chargement infini.
 const sget = (r) => window.AsuforSync ? window.AsuforSync.safeGet(get, r) : get(r);
 const Sync = window.AsuforSync || null;
-const STATS_BUILD = 'v87';
+const STATS_BUILD = 'v88';
 const liveSources = {};
 console.info('[ASUFOR] Statistiques ' + STATS_BUILD);
 
@@ -488,11 +488,31 @@ window.changeMonth = function() {
     refreshSourceRequirements();
 };
 
-// Le mois civil de l'application (Sénégal, UTC) ne dépend pas de la date de clôture.
-function receiptMonthWindow(now = Date.now()) {
+// Le mois civil de l'application (Sénégal, UTC), remis à zéro par une clôture faite en cours de mois :
+// après la maintenance, « Mois courant » repart de la date de clôture (nouvelle base), sans
+// recompter les versements déjà rattachés au cycle archivé.
+function lastClosureTime(S) {
+    let last = 0;
+    Object.values((S && S.factures) || {}).forEach(f => {
+        if (f && f.source === 'cloture') {
+            const d = Date.parse(f.date_creation);
+            if (Number.isFinite(d) && d > last) last = d;
+        }
+    });
+    return last;
+}
+function receiptMonthWindow(now = Date.now(), S = null) {
     const date = new Date(now);
+    const monthStart = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
+    const closure = lastClosureTime(S);
+    if (closure >= monthStart && closure <= now) {
+        return {
+            start: closure, end: now, startInclusive: false,
+            label: 'depuis la clôture du ' + new Date(closure).toLocaleDateString('fr-FR', {day:'numeric', month:'long', year:'numeric', timeZone:'Africa/Dakar'})
+        };
+    }
     return {
-        start: Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1), end: now, startInclusive: true,
+        start: monthStart, end: now, startInclusive: true,
         label: date.toLocaleDateString('fr-FR', {month:'long', year:'numeric', timeZone:'Africa/Dakar'})
     };
 }
@@ -775,7 +795,7 @@ window.asuforDiagnostics = function () {
     }
     return { build: STATS_BUILD, page: 'statistiques', navigatorOnline: navigator.onLine, visibility: document.visibilityState,
         firebaseConnected: Sync ? Sync._state.connected : null, calculationsReady: statisticsReady(), readingsVerified: relevesReady,
-        archivesReceived: backupsLoaded, archivesRequested, migrated: ComptaUI.isMigrated(), receiptsPeriod: receiptMonthWindow().label, sources, ledger: ComptaUI.getStatus() };
+        archivesReceived: backupsLoaded, archivesRequested, migrated: ComptaUI.isMigrated(), receiptsPeriod: receiptMonthWindow(Date.now(), ComptaUI.getState()).label, sources, ledger: ComptaUI.getStatus() };
 };
 window.showStatsDiagnostic = () => { console.info('[ASUFOR diagnostic]', JSON.stringify(window.asuforDiagnostics())); showToast('Diagnostic affiché dans la console F12.'); };
 
@@ -1036,11 +1056,11 @@ function periodFigures(sel, items, ids, S, ledger) {
     const W = getBackupWindows();
     if (ledger) {
         const isOpen = sel === 'actuel';
-        const w = isOpen ? receiptMonthWindow() : (W.windows[sel] || { start: 0, end: Infinity });
+        const w = isOpen ? receiptMonthWindow(Date.now(), S) : (W.windows[sel] || { start: 0, end: Infinity });
         const period = { cycle: isOpen ? '__ouvert__' : sel, start: w.start, end: w.end, startInclusive: !!w.startInclusive, compteurIds: ids || undefined };
         const st = Compta.periodStats(S, period);
         const payments = Compta.periodPayments(S, period);
-        const periodLabel = isOpen ? 'Versements reçus en ' + w.label + '.' : 'Versements reçus pendant le cycle ' + monthLabelFR(sel) + '.';
+        const periodLabel = isOpen ? 'Versements reçus ' + (w.startInclusive ? 'en ' : '') + w.label + '.' : 'Versements reçus pendant le cycle ' + monthLabelFR(sel) + '.';
         let problemes = st.problemes;
         let facture = st.facture, previsionnel = false;
         const rows = items || (isOpen ? null : Object.entries((allBackupsCache[sel] || {}).donnees || {}).map(([key, r]) => ({ key, ...r })));

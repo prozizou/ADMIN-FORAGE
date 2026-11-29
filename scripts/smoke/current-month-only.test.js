@@ -129,5 +129,23 @@ const archiveReads = page => page.evaluate(root => ({
             console.log('✓ passage novembre → décembre : encaissé remis à zéro automatiquement, page et abonnements conservés');
             await ctx.close();
         }
+        // Clôture faite en cours de mois : « Mois courant » repart de la clôture (nouvelle base).
+        {
+            const tree=migratedSeed();
+            const F=tree.Asufor[FA];
+            F.factures['2026-11_c1']={facture_id:'2026-11_c1',compteur_id:'c1',cycle:'2026-11',montant_initial:1500,reste_a_payer:1500,statut:'ouverte',source:'cloture',date_creation:'2026-11-29T01:30:00Z',date_echeance:'2026-11-29T01:30:00Z'};
+            F.paiements={avant:{paiement_id:'avant',compteur_id:'c2',montant:45000,statut:'valide',date_paiement:'2026-11-15T10:00:00Z'},
+                apres:{paiement_id:'apres',compteur_id:'c2',montant:2000,statut:'valide',date_paiement:'2026-11-29T01:40:00Z'}};
+            const {page,ctx,errors}=await newPage(browser,'président',tree);
+            await page.clock.setFixedTime(new Date('2026-11-29T02:00:00Z'));
+            await page.goto(base+'/statistiques/stats.html');
+            await page.waitForFunction(() => document.getElementById('stats-summary')?.getAttribute('aria-busy') === 'false');
+            await page.waitForFunction(() => document.getElementById('total-money').textContent.replace(/\D/g,'') === '2000');
+            assert.match(await page.locator('#rc-source').innerText(),/depuis la clôture du 29 novembre 2026/);
+            assert.equal(await page.locator('#show-receipts').innerText(),'Voir les versements (1)');
+            assert.deepEqual(errors,[]);
+            console.log('✓ clôture le 29 novembre : versements d’avant la clôture exclus du mois courant (45 000 F), seuls ceux d’après comptent');
+            await ctx.close();
+        }
     } finally { await browser.close(); await new Promise(resolve => server.close(resolve)); }
 })().catch(error => { console.error(error); process.exitCode = 1; server.close(); });
