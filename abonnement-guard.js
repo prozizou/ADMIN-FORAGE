@@ -18,9 +18,9 @@
     var SDK = 'https://www.gstatic.com/firebasejs/10.7.1/';
     var WAVE_BASE = 'https://pay.wave.com/m/M_sn_6W-tuxFYYkZa/c/sn/?amount=';
     var PLANS = [
-        { label: 'Serveur (Google)', amount: 31000 },
-        { label: 'Motivation du développeur', amount: 30000 },
-        { label: 'Les deux', amount: 61000 }
+        { label: 'Serveur (Google)', amount: 31310 },
+        { label: 'Motivation du développeur', amount: 30300 },
+        { label: 'Les deux', amount: 61610 }
     ];
 
     function pad(n) { return (n < 10 ? '0' : '') + n; }
