@@ -69,7 +69,7 @@ test('un handler qui renvoie false ne devient pas une synchronisation réussie',
 test('une connexion bloquée est rouverte puis les données sont relues automatiquement', async ({ S }) => {
     let notify, offline = 0, online = 0, reads = 0;
     S.onResync(async () => { reads++; });
-    S.init({ db: {}, ref: (db, p) => p, onValue(p, callback) { notify = callback; callback({ val: () => false }); return () => {}; },
+    S.init({ db: {}, ref: (db, p) => p, onValue(_ref, callback) { notify = callback; callback({ val: () => false }); return () => {}; },
         goOffline() { offline++; }, goOnline() { online++; notify({ val: () => true }); } });
     await sleep(90);
     assert.equal(offline, 1); assert.equal(online, 1);
@@ -80,7 +80,7 @@ test('une connexion bloquée est rouverte puis les données sont relues automati
 test('aucune réouverture si le navigateur est hors ligne ; reprise au retour', async ({ S, nav }) => {
     let notify, opens = 0;
     nav.onLine = false;
-    S.init({ db: {}, ref: (db, p) => p, onValue(p, callback) { notify = callback; callback({ val: () => false }); return () => {}; },
+    S.init({ db: {}, ref: (db, p) => p, onValue(_ref, callback) { notify = callback; callback({ val: () => false }); return () => {}; },
         goOffline() {}, goOnline() { opens++; notify({ val: () => true }); } });
     await sleep(65);
     assert.equal(opens, 0);
@@ -101,7 +101,7 @@ test('une connexion saine n’est pas rouverte pendant une reprise manuelle', as
 test('le bouton Réessayer peut contredire un signal navigateur hors ligne périmé', async ({ S, nav }) => {
     let notify, opens = 0;
     nav.onLine = false;
-    S.init({ db: {}, ref: (db, p) => p, onValue(p, callback) { notify = callback; callback({ val: () => false }); return () => {}; },
+    S.init({ db: {}, ref: (db, p) => p, onValue(_ref, callback) { notify = callback; callback({ val: () => false }); return () => {}; },
         goOffline() {}, goOnline() { opens++; notify({ val: () => true }); } });
     await S.retry('badge');
     assert.equal(opens, 1);
