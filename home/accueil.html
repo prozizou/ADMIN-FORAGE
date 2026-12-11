@@ -14,6 +14,7 @@
     <link rel="manifest" href="../manifest.json">
     <script src="../pwa.js" defer></script>
     <meta charset="UTF-8">
+    <script src="../monitor.js" data-app="admin"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Satigué Eau Admin – Accueil</title>
     <style>
@@ -268,6 +269,14 @@
                 </div>
                 <span class="tile-label">Super-admin</span>
             </a>
+
+            <!-- ✅ Suivi technique (plantages, lenteurs, blocages des 2 applications) : super-admin -->
+            <a href="../suivi/suivi.html" id="btn-suivi" class="tile nav-action restricted">
+                <div class="icon-circle">
+                    <svg viewBox="0 0 24 24"><path d="M3 13h4l2-6 4 12 2-6h6v-2h-4.6l-3.4 9.9L9 3.1 6.6 11H3z"/></svg>
+                </div>
+                <span class="tile-label">Suivi technique</span>
+            </a>
         </nav>
 
         <section class="settings" aria-label="Paramètres">
@@ -340,12 +349,14 @@
             if (session.isSuperadmin) {
                 const el = document.getElementById('btn-superadmin');
                 if (el) el.classList.remove('restricted');
+                const suivi = document.getElementById('btn-suivi');
+                if (suivi) suivi.classList.remove('restricted');
 
                 // ✅ Le super-admin ne gère pas un forage précis : seuls le menu
                 // super-admin et les statistiques ont un sens pour lui. On masque
                 // tout le reste (y compris ce qu'un président verrait normalement),
                 // à l'exception de la déconnexion.
-                const allowed = ['btn-superadmin', 'btn-stats', 'btn-clear-cache', 'btn-biometric', 'btn-logout'];
+                const allowed = ['btn-superadmin', 'btn-suivi', 'btn-stats', 'btn-clear-cache', 'btn-biometric', 'btn-logout'];
                 document.querySelectorAll('.nav-action').forEach(action => {
                     if (!allowed.includes(action.id)) action.classList.add('restricted');
                 });

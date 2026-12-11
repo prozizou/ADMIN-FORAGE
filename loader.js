@@ -121,6 +121,10 @@
             watchdog = null;
             if (!root.classList.contains('on') || root.classList.contains('error')) return;
             root.classList.add('slow');
+            try {
+                var before = root.querySelector('.al-msg').textContent || '';
+                if (window.AsuforMonitor) window.AsuforMonitor.record('stuck', 'Chargement bloqué : ' + before, { dur: watchdogMs() });
+            } catch (_) {}
             root.querySelector('.al-msg').textContent = 'Connexion lente… Les données locales restent disponibles.';
             var actions = root.querySelector('.al-actions');
             actions.innerHTML = '';
@@ -181,6 +185,7 @@
         },
         fail: function (message, opts) {
             opts = opts || {};
+            try { if (window.AsuforMonitor) window.AsuforMonitor.record('stuck', 'Échec du chargement : ' + message); } catch (_) {}
             clearWatchdog();
             injectStyle();
             ready(function () {
