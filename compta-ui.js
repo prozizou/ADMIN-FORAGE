@@ -127,13 +127,25 @@
      * comptabilité téléchargée deux fois. On attend donc longtemps (20 s), on ne déclenche jamais
      * hors connexion (la reconnexion relance l'écoute), et on le signale pour mesurer les vrais cas.
      */
+    // v100 (Suivi technique : comptabilité de ~1 Mo, 62 s au lieu de 19 s en 3G) : la lecture de secours
+    // d'un gros nœud n'a plus de limite de 9 s ni de nouvel essai — en 3G, 450 Ko n'arrivent pas en 9 s :
+    // la lecture échouait, était relancée, et chaque essai retéléchargeait tout le nœud.
+    function hydrateOpts() {
+        var t = root.__ASUFOR_SYNC || {};
+        return { timeout: t.hydrateTimeout != null ? t.hydrateTimeout : (t.timeout != null ? t.timeout : 90000), retries: t.retries != null ? t.retries : 0 };
+    }
+    function readNodeForHydrate(n) {
+        if (n === 'factures' && customerFactures) return customerFactures.read();
+        var y = Sync(), r = fb.ref(fb.db, nodePath(n));
+        return y ? y.safeGet(fb.get, r, hydrateOpts()) : fb.get(r);
+    }
     function hydrateMissing() {
         var missing = NODES.filter(function (n) { return !live.got[n]; });
         if (missing.length) {
             try { if (root.AsuforMonitor) root.AsuforMonitor.log('Comptabilité : écoute sans réponse, lecture de secours', { path: missing.join(',') }); } catch (_) {}
         }
         missing.forEach(function (n) {
-            readNode(n).then(function (snap) {
+            readNodeForHydrate(n).then(function (snap) {
                 if (live.got[n]) return;
                 setNode(n, snap); fire();
             }, function () { live.failed[n] = true; fire(); });
@@ -185,14 +197,27 @@
         });
         armHydrate();
     }
+    /**
+     * v100 : tant que la connexion est ACTIVE, une écoute sans réponse est presque toujours une écoute qui
+     * TÉLÉCHARGE encore (1 Mo en 3G : 12 à 60 s). Une lecture de secours à ce moment redemandait tout en
+     * parallèle et doublait le téléchargement. Connexion active : on attend jusqu'à 2 min (vraie écoute
+     * bloquée seulement) ; état de connexion inconnu (sans sync.js) : 20 s comme avant ; hors ligne : jamais.
+     */
     function armHydrate() {
         clearTimeout(live.hydrate);
-        var ms = (root.__ASUFOR_SYNC && root.__ASUFOR_SYNC.hydrate) || 20000;
+        var t = root.__ASUFOR_SYNC || {};
+        var ms = t.hydrate || 20000;
+        var connectedMs = t.hydrateConnected != null ? t.hydrateConnected : (t.hydrate != null ? t.hydrate : 120000);
+        var armedAt = Date.now();
         live.hydrate = setTimeout(function tick() {
             if (ready || !live.on) return;
             var y = Sync();
             // Hors connexion : une lecture échouerait aussi ; on réessaie plus tard (la reconnexion relance l'écoute).
             if (y && y._state && y._state.connected === false) { live.hydrate = setTimeout(tick, 2000); return; }
+            if (y && y._state && y._state.connected === true) {
+                var left = connectedMs - (Date.now() - armedAt);
+                if (left > 0) { live.hydrate = setTimeout(tick, Math.min(left, 5000)); return; }
+            }
             hydrateMissing();
         }, ms);
     }
