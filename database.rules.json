@@ -37,6 +37,13 @@
     //  Super-admin       : auth.token.email == 'prozizou298@gmail.com'
     //  Forage de l'appelant : root.child('users').child(auth.uid).child('forageKey').val()
     //  Rôle de l'appelant   : root.child('users').child(auth.uid).child('role').val()
+    //
+    //  AGENTS TERRAIN (ASUFOR-RELEVAGE) : pas de fiche users/{uid}. Ils se connectent
+    //  par Custom Token (Cloud Function agentLogin, vérif. agent_tel + passcode_hash)
+    //  qui porte les claims { role: 'agent', forageKey, agentId }. Leurs droits sont
+    //  accordés champ par champ ci-dessous et se limitent à : branding de LEUR forage,
+    //  LEUR fiche (sans passcode/passcode_hash), LEURS compteurs (agent_id == agentId).
+    //  Aucun accès aux autres forages, archives, comptabilité ni administration.
     // ══════════════════════════════════════════════════════════════
 
     // ============ ANNUAIRE DES UTILISATEURS ============
@@ -74,8 +81,10 @@
       ".read": "auth != null && auth.token.email == 'prozizou298@gmail.com'",
       "$forageKey": {
         // Lecture de tout le sous-arbre du forage : membre du forage ou super-admin
-        // (déjà couvert ci-dessus).
-        ".read": "auth != null && ( auth.token.email == 'prozizou298@gmail.com' || root.child('users').child(auth.uid).child('forageKey').val() == $forageKey )",
+        // (déjà couvert ci-dessus). ✅ AGENTS EXCLUS : un agent (claim role 'agent', ou
+        // fiche users/{uid} de rôle 'agent') ne lit jamais le forage entier (archives,
+        // comptabilité, dépenses…) — uniquement les champs ouverts plus bas.
+        ".read": "auth != null && ( auth.token.email == 'prozizou298@gmail.com' || ( root.child('users').child(auth.uid).child('forageKey').val() == $forageKey && root.child('users').child(auth.uid).child('role').val() != 'agent' && auth.token.role != 'agent' ) )",
 
         // ── Config / branding : président du forage ou super-admin ──
         "config": {
@@ -99,10 +108,11 @@
             ".validate": "newData.isString() && newData.val().matches(/^[0-9]{4}-[0-9]{2}$/)"
           },
           // Champs de branding existants (tolérés)
-          "siege":          { ".validate": "newData.isString()" },
-          "nom":            { ".validate": "newData.isString()" },
-          "telephone":      { ".validate": "newData.isString()" },
-          "logo":           { ".validate": "newData.isString()" },
+          // Branding lisible par les agents du forage (en-tête / rapport de tournée).
+          "siege":          { ".read": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey", ".validate": "newData.isString()" },
+          "nom":            { ".read": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey", ".validate": "newData.isString()" },
+          "telephone":      { ".read": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey", ".validate": "newData.isString()" },
+          "logo":           { ".read": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey", ".validate": "newData.isString()" },
           "$other":         { ".validate": true }
         },
 
@@ -112,14 +122,15 @@
           ".write": "auth != null && ( auth.token.email == 'prozizou298@gmail.com' || (root.child('users').child(auth.uid).child('forageKey').val() == $forageKey && (root.child('users').child(auth.uid).child('role').val() == 'président' || root.child('users').child(auth.uid).child('role').val() == 'secrétaire')) )",
           "$agentId": {
             ".validate": "newData.hasChildren(['agent', 'agent_tel', 'zone'])",
-            "agent":     { ".validate": "newData.isString() && newData.val().length >= 2 && newData.val().length <= 100" },
-            "agent_tel": { ".validate": "newData.isString() && newData.val().matches(/^[0-9]{7,15}$/)" },
-            "zone":      { ".validate": "newData.isString() && newData.val().length <= 100" },
+            // L'agent lit SA fiche champ par champ : jamais passcode / passcode_hash.
+            "agent":     { ".read": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && auth.token.agentId == $agentId", ".validate": "newData.isString() && newData.val().length >= 2 && newData.val().length <= 100" },
+            "agent_tel": { ".read": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && auth.token.agentId == $agentId", ".validate": "newData.isString() && newData.val().matches(/^[0-9]{7,15}$/)" },
+            "zone":      { ".read": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && auth.token.agentId == $agentId", ".validate": "newData.isString() && newData.val().length <= 100" },
             // ✅ CORRECTION v4 : Accepter passcode_hash (SHA-256, 64 chars hex) pour les nouveaux agents.
             //    Le champ legacy 'passcode' (6 chiffres en clair) reste toléré pour les agents existants.
             "passcode_hash": { ".validate": "newData.isString() && newData.val().matches(/^[0-9a-f]{64}$/)" },
             "passcode":       { ".validate": "newData.isString() && newData.val().matches(/^[0-9]{6}$/)" },
-            "siege":          { ".validate": "newData.isString()" },
+            "siege":          { ".read": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && auth.token.agentId == $agentId", ".validate": "newData.isString()" },
             "agent_id":       { ".validate": "newData.isString()" },
             "agent id":       { ".validate": "newData.isString()" },
             "key":            { ".validate": "newData.isString()" },
@@ -131,13 +142,29 @@
 
         // ── Compteurs / relevés (cycle courant) ──
         "compteurs": {
+          // Agent : lecture de SA tournée uniquement, via la requête
+          // orderByChild('agent_id').equalTo(<son agentId>) (JS/clients.js).
+          ".indexOn": ["agent_id"],
+          ".read": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && query.orderByChild == 'agent_id' && query.equalTo == auth.token.agentId",
           "$recordId": {
+            // Agent : lecture d'un compteur de sa tournée (contrôle de conflit de la synchro différée).
+            ".read": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && data.child('agent_id').val() == auth.token.agentId",
             // Création : président/secrétaire du forage ou super-admin.
             // Mise à jour : + trésorier du forage.
             ".write": "auth != null && ( auth.token.email == 'prozizou298@gmail.com' || ( root.child('users').child(auth.uid).child('forageKey').val() == $forageKey && ( (!data.exists() && (root.child('users').child(auth.uid).child('role').val() == 'président' || root.child('users').child(auth.uid).child('role').val() == 'secrétaire')) || (data.exists() && (root.child('users').child(auth.uid).child('role').val() == 'président' || root.child('users').child(auth.uid).child('role').val() == 'secrétaire' || root.child('users').child(auth.uid).child('role').val() == 'trésorier')) ) ) )",
             "name":            { ".validate": "newData.isString() && newData.val().length <= 100" },
             "numero_compteur": { ".validate": "newData.isString()" },
-            "new_index":       { ".validate": "newData.isNumber() && newData.val() >= 0" },
+            // ── Champs modifiables par l'agent du compteur (agent_id == auth.token.agentId) ──
+            //    Il ne peut ni créer/supprimer un compteur, ni toucher agent_id, last_index,
+            //    name, numero_compteur, facteur… (aucune règle agent sur ces champs).
+            "new_index":       { ".write": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && data.parent().child('agent_id').val() == auth.token.agentId && newData.isNumber()", ".validate": "newData.isNumber() && newData.val() >= 0" },
+            "apaid":           { ".write": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && data.parent().child('agent_id').val() == auth.token.agentId && newData.isNumber() && newData.val() >= 0" },
+            "statut":          { ".write": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && data.parent().child('agent_id').val() == auth.token.agentId && newData.isBoolean()" },
+            "releve_date":     { ".write": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && data.parent().child('agent_id').val() == auth.token.agentId && newData.isNumber()" },
+            "last_modified":   { ".write": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && data.parent().child('agent_id').val() == auth.token.agentId && newData.isNumber()" },
+            "anomaly_date":    { ".write": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && data.parent().child('agent_id').val() == auth.token.agentId && (!newData.exists() || newData.isNumber())" },
+            "note":            { ".write": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && data.parent().child('agent_id').val() == auth.token.agentId && (!newData.exists() || (newData.isString() && newData.val().length <= 500))" },
+            "photo_url":       { ".write": "auth != null && auth.token.role == 'agent' && auth.token.forageKey == $forageKey && data.parent().child('agent_id').val() == auth.token.agentId && (!newData.exists() || (newData.isString() && newData.val().beginsWith('https://res.cloudinary.com/')))" },
             "last_index":      { ".validate": "newData.isString() || newData.isNumber()" },
             // ⚠️ Cf. commentaire équivalent sur asufor_db_diandioly ci-dessus : les
             // données réelles stockent souvent "facteur" en string.
