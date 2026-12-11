@@ -16,8 +16,15 @@
  * `session`, `db`, et les fonctions Firebase `get`/`ref`) :
  *
  *   if (window.SuperadminVillage) {
- *       window.SuperadminVillage.init({ db, get, ref, session });
+ *       window.SuperadminVillage.init({ db, get, ref, session, auth });
  *   }
+ *
+ * ⚠️ Liste des villages : on ne lit JAMAIS le nœud /Asufor entier (il contient toutes
+ * les données de tous les villages : compteurs, archives, factures…). Sur mobile cette
+ * lecture dépassait le délai de safeGet → « Erreur de chargement ». On lit les seules
+ * clés via l'API REST shallow, puis Asufor/{clé}/config de chaque village.
+ * listVillages({ db, get, ref, auth }) → Promise<[{ key, config }]> est aussi utilisé
+ * par les écrans super-admin (Forages, Équipe).
  */
 (function (root, factory) {
     var api = factory();
@@ -53,6 +60,89 @@
         return bar;
     }
 
+    function readGet(get, r) {
+        return window.AsuforSync ? window.AsuforSync.safeGet(get, r) : get(r);
+    }
+
+    // Clés directes de /Asufor (API REST ?shallow=true : aucune donnée de village téléchargée).
+    // init() est appelé avant la restauration du jeton Firebase : on attend l'utilisateur.
+    function waitForUser(auth, maxMs) {
+        if (!auth) return Promise.resolve(null);
+        if (auth.currentUser) return Promise.resolve(auth.currentUser);
+        var ready = typeof auth.authStateReady === 'function'
+            ? auth.authStateReady().then(function () { return auth.currentUser; }, function () { return null; })
+            : null;
+        var poll = new Promise(function (resolve) {
+            var start = Date.now();
+            (function tick() {
+                if (auth.currentUser || Date.now() - start >= maxMs) return resolve(auth.currentUser || null);
+                setTimeout(tick, 100);
+            })();
+        });
+        return ready ? Promise.race([ready, poll]) : poll;
+    }
+
+    function shallowForageKeys(auth) {
+        return waitForUser(auth, 10000).then(function (user) { return shallowKeysFor(user); });
+    }
+
+    function shallowKeysFor(user) {
+        var cfg = window.ASUFOR_FIREBASE_CONFIG;
+        if (!user || !cfg || !cfg.databaseURL || typeof fetch !== 'function') {
+            return Promise.reject(new Error('SHALLOW_UNAVAILABLE'));
+        }
+        return user.getIdToken().then(function (token) {
+            var url = new URL('Asufor.json', cfg.databaseURL.replace(/\/?$/, '/'));
+            url.searchParams.set('shallow', 'true');
+            url.searchParams.set('auth', token);
+            var controller = typeof AbortController === 'function' ? new AbortController() : null;
+            var timer = controller ? setTimeout(function () { controller.abort(); }, 15000) : null;
+            return fetch(url.toString(), { signal: controller ? controller.signal : undefined, cache: 'no-store', credentials: 'omit' })
+                .then(function (res) {
+                    if (!res.ok) throw new Error('VILLAGES_LIST_' + res.status);
+                    return res.json();
+                })
+                .then(function (result) {
+                    if (result !== null && (typeof result !== 'object' || Array.isArray(result))) throw new Error('VILLAGES_LIST_INVALID');
+                    return Object.keys(result || {}).sort();
+                })
+                .finally(function () { if (timer) clearTimeout(timer); });
+        });
+    }
+
+    // Renvoie [{ key, config, <enfant>… }] ; opts.children = sous-nœuds à lire par village
+    // (défaut ['config'], ex. ['config', 'abonnement'] pour l'écran Forages).
+    function listVillages(opts) {
+        var db = opts.db, get = opts.get, ref = opts.ref, auth = opts.auth;
+        var children = opts.children || ['config'];
+        if (children.indexOf('config') < 0) children = ['config'].concat(children);
+        function pick(key, node) {
+            var out = { key: key };
+            children.forEach(function (c) { out[c] = (node && node[c]) || {}; });
+            return out;
+        }
+        return shallowForageKeys(auth).then(function (keys) {
+            return Promise.all(keys.map(function (key) {
+                return Promise.all(children.map(function (c) {
+                    return readGet(get, ref(db, 'Asufor/' + key + '/' + c)).then(function (snap) {
+                        return (snap && snap.exists()) ? snap.val() : null;
+                    }, function () { return null; }); // illisible : valeur vide, on affiche la clé
+                })).then(function (vals) {
+                    var node = {};
+                    children.forEach(function (c, i) { node[c] = vals[i]; });
+                    return pick(key, node);
+                });
+            }));
+        }, function (err) {
+            // Repli (pas de session Auth exploitable, REST indisponible) : ancienne lecture complète.
+            console.warn('[ASUFOR] SuperadminVillage : liste shallow indisponible, lecture complète', err);
+            return readGet(get, ref(db, 'Asufor')).then(function (snap) {
+                var forages = (snap && snap.exists()) ? (snap.val() || {}) : {};
+                return Object.keys(forages).map(function (key) { return pick(key, forages[key]); });
+            });
+        });
+    }
+
     function init(opts) {
         var db      = opts && opts.db;
         var get     = opts && opts.get;
@@ -66,19 +156,20 @@
         document.body.insertBefore(bar, document.body.firstChild);
         var select = document.getElementById('sv-select');
 
-        (window.AsuforSync ? window.AsuforSync.safeGet(get, ref(db, 'Asufor')) : get(ref(db, 'Asufor'))).then(function (snap) {
-            var forages = snap.exists() ? snap.val() : {};
-            var keys = Object.keys(forages);
-            if (keys.length === 0) {
+        var esc = window.escHtml || function (v) {
+            return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        };
+        listVillages({ db: db, get: get, ref: ref, auth: opts.auth }).then(function (villages) {
+            if (villages.length === 0) {
                 select.innerHTML = '<option value="">Aucun village créé</option>';
                 return;
             }
             var current = window.ForageContext.getForageKey();
-            select.innerHTML = keys.map(function (key) {
-                var cfg = forages[key] && forages[key].config;
-                var nom = (cfg && cfg.nom) || key;
-                return '<option value="' + key + '"' + (key === current ? ' selected' : '') + '>' +
-                    window.escHtml(nom) + '</option>';
+            select.innerHTML = villages.map(function (v) {
+                var nom = (v.config && v.config.nom) || v.key;
+                return '<option value="' + esc(v.key) + '"' + (v.key === current ? ' selected' : '') + '>' +
+                    esc(nom) + '</option>';
             }).join('');
             select.addEventListener('change', function () {
                 window.ForageContext.setSuperadminForageKey(select.value);
@@ -90,5 +181,5 @@
         });
     }
 
-    return { init: init };
+    return { init: init, listVillages: listVillages };
 });

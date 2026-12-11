@@ -66,7 +66,7 @@ function watchStatsSource(key, path, onSnapshot, force, target) {
 if (window.SuperadminVillage) {
     try {
         const sessionForSelector = JSON.parse(localStorage.getItem('asufor_session') || '{}');
-        window.SuperadminVillage.init({ db, get, ref, session: sessionForSelector });
+        window.SuperadminVillage.init({ db, get, ref, session: sessionForSelector, auth });
     } catch (_) { /* pas de session lisible : le sélecteur ne s'affiche simplement pas */ }
 }
 

@@ -27,6 +27,7 @@
     <!-- ✅ Multi-forage : résolution des chemins (mode legacy = chemins actuels) -->
     <script src="../admin-config.js"></script>
     <script src="../forage-context.js"></script>
+    <script src="../superadmin-village.js"></script>
     <!-- ✅ v87 : blocage de l'application si l'abonnement mensuel n'est pas réglé -->
     <script src="../abonnement-guard.js"></script>
 
@@ -304,8 +305,10 @@
         if (!session.isSuperadmin) return;
         forageField.style.display = '';
         try {
-            const snap = await sget(ref(db, 'Asufor'));
-            const forages = snap.val() || {};
+            // Clés + config seulement (jamais toutes les données de tous les villages).
+            const villages = await window.SuperadminVillage.listVillages({ db, get, ref, auth });
+            const forages = {};
+            villages.forEach(v => { forages[v.key] = v; });
             const keys = Object.keys(forages);
             if (keys.length === 0) {
                 forageSel.innerHTML = '<option value="">Aucun forage</option>';

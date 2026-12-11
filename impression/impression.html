@@ -588,7 +588,7 @@
     const P = window.ForageContext.paths();
 
     // ✅ Vue à 360° super-admin : sélecteur de village (aucun effet pour les autres rôles)
-    if (window.SuperadminVillage) window.SuperadminVillage.init({ db, get, ref, session });
+    if (window.SuperadminVillage) window.SuperadminVillage.init({ db, get, ref, session, auth });
 
     // ✅ Branding par forage : nom du village + numéro de contact (téléphone du
     // président, saisi obligatoirement à la création du forage) imprimés sur les

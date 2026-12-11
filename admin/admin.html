@@ -27,6 +27,7 @@
     <!-- ✅ Multi-forage : résolution des chemins + constantes (super-admin, forage par défaut) -->
     <script src="../admin-config.js"></script>
     <script src="../forage-context.js"></script>
+    <script src="../superadmin-village.js"></script>
 
     <style>
         :root {
@@ -302,11 +303,14 @@
 
     async function loadForages() {
         try {
-            const [forageSnap, usersSnap] = await Promise.all([
-                sget(ref(db, 'Asufor')),
+            // ⚠️ Jamais le nœud /Asufor entier (toutes les données de tous les villages) :
+            // seulement les clés + config + abonnement de chaque village.
+            const [villages, usersSnap] = await Promise.all([
+                window.SuperadminVillage.listVillages({ db, get, ref, auth, children: ['config', 'abonnement'] }),
                 sget(ref(db, 'users'))
             ]);
-            const forages = forageSnap.val() || {};
+            const forages = {};
+            villages.forEach(v => { forages[v.key] = v; });
             const users   = usersSnap.val() || {};
 
             const presidentsByForage = {};

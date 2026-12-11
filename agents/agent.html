@@ -313,7 +313,7 @@
         const P = window.ForageContext.paths();
 
         // ✅ Vue à 360° super-admin : sélecteur de village (aucun effet pour les autres rôles)
-        if (window.SuperadminVillage) window.SuperadminVillage.init({ db, get, ref, session });
+        if (window.SuperadminVillage) window.SuperadminVillage.init({ db, get, ref, session, auth });
 
         const msgEl     = document.getElementById('msg');
         const btn       = document.getElementById('btnEnreg');
