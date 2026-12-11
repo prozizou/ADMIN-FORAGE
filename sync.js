@@ -78,6 +78,8 @@
         }
         function report(err) {
             try {
+                // L'écran Suivi lisant ses propres journaux ne se signale pas lui-même.
+                if (/^\/?monitoring(\/|$)/.test(refPath(refObj))) return;
                 if (root && root.AsuforMonitor) root.AsuforMonitor.timing('Lecture Firebase', now() - started, { path: refPath(refObj), error: err });
             } catch (_) {}
         }

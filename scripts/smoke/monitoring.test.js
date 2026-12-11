@@ -112,6 +112,14 @@ const day = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1)
             const after = JSON.parse(fs.readFileSync(await dl3.path(), 'utf8'));
             assert.equal(after.filtres.reinitialise_le, new Date(resetTs).toISOString());
             assert.equal(after.problemes.length, 1);
+            // Sur 7 jours, les jours antérieurs à la réinitialisation (vidés) ne sont plus relus.
+            await page.evaluate(() => { window.__DB.reads.length = 0; });
+            await page.selectOption('#f-period', '7');
+            await page.waitForFunction(() => window.__DB.reads.some(p => /^monitoring\/events\//.test(p)), null, { timeout: 5000 });
+            await page.waitForTimeout(300);
+            const dayReads = await page.evaluate(() => window.__DB.reads.filter(p => /^monitoring\/events\//.test(p)));
+            assert.deepEqual(dayReads, ['monitoring/events/' + day()], dayReads.join(', '));
+            console.log('  ✓ après réinitialisation : seuls les jours depuis le repère sont relus');
             console.log('  ✓ réinitialisation : tout supprimé, anciens événements tardifs ignorés');
             assert.deepEqual(errors, []);
             console.log('  ✓ export JSON : résumé, événements bruts, mode anonyme');
