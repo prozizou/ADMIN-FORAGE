@@ -71,6 +71,16 @@
         var retries = opts.retries != null ? opts.retries : cfg('retries');
         var backoff = opts.backoff || cfg('backoff');
         var attempt = 0;
+        var started = now();
+        // Suivi technique (monitor.js) : lectures lentes (≥ 3 s, nouvelles tentatives comprises) ou échouées.
+        function refPath(r) {
+            try { return r && (r.path != null ? String(r.path) : decodeURIComponent(String(r).replace(/^https?:\/\/[^/]+\/?/, ''))); } catch (_) { return ''; }
+        }
+        function report(err) {
+            try {
+                if (root && root.AsuforMonitor) root.AsuforMonitor.timing('Lecture Firebase', now() - started, { path: refPath(refObj), error: err });
+            } catch (_) {}
+        }
         function once() {
             var epoch = connectionEpoch;
             var p;
@@ -78,10 +88,12 @@
             return withTimeout(p, timeout).then(function (snap) {
                 // get() peut rendre le cache du SDK hors ligne : ce n'est pas une synchro serveur.
                 if (epoch === connectionEpoch && state.connected !== false) markSynced();
+                report(null);
                 return snap;
             }, function (err) {
                 if (isDenied(err) || attempt >= retries) {
                     if (!isDenied(err) && epoch === connectionEpoch) setFailing(true);
+                    report(err);
                     throw err;
                 }
                 if (epoch === connectionEpoch) setFailing(true);

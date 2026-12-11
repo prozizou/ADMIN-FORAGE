@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <!-- PWA-META -->
+    <meta name="theme-color" content="#f8fafc">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Satigué Eau">
+    <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="../icons/favicon-32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="../icons/favicon-16.png">
+
+    <link rel="manifest" href="../manifest.json">
+    <script src="../pwa.js" defer></script>
+    <meta charset="UTF-8">
+    <script src="../monitor.js" data-app="admin"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Suivi technique – Satigué Eau</title>
+    <script src="../biometric.js"></script>
+    <script src="../security.js"></script>
+    <script src="../loader.js"></script>
+    <script src="../sync.js"></script>
+    <script src="../firebase-config.js"></script>
+    <script src="../admin-config.js"></script>
+    <script src="../forage-context.js"></script>
+    <script src="../superadmin-village.js"></script>
+
+    <style>
+        :root {
+            --bg: #f0f2f5; --card: #ffffff; --border: rgba(15, 23, 42, 0.1);
+            --text: #1e293b; --muted: #64748b; --accent: #0284c7;
+            --crash: #dc2626; --error: #ea580c; --lag: #9333ea; --slow: #ca8a04; --net: #0891b2;
+            --stuck: #be123c; --offline: #475569; --perf: #16a34a; --log: #64748b;
+        }
+        * { box-sizing: border-box; }
+        body { background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; margin: 0; padding: 16px; min-height: 100vh; }
+        .wrap { max-width: 960px; margin: 0 auto; }
+        .top-nav { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 10px; }
+        .top-nav a { color: var(--accent); text-decoration: none; font-weight: 600; }
+        h1 { font-size: 1.25rem; margin: 0; }
+        h2 { font-size: 1rem; margin: 0 0 10px; }
+        .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+        .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+        .filters select, .filters input { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); font-size: 0.85rem; background: #fff; color: var(--text); }
+        .filters input { flex: 1; min-width: 140px; }
+        .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+        .chip { border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font-size: 0.75rem; background: #fff; cursor: pointer; color: var(--text); }
+        .chip.on { color: #fff; border-color: transparent; }
+        .btn { padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: #fff; font-weight: 600; cursor: pointer; font-size: 0.8rem; color: var(--text); }
+        .btn.danger { color: var(--crash); }
+        .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+        .kpi { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+        .kpi .v { font-size: 1.5rem; font-weight: 700; }
+        .kpi .l { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+        .kpi .s { font-size: 0.7rem; color: var(--muted); margin-top: 4px; }
+        .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.68rem; font-weight: 700; color: #fff; white-space: nowrap; }
+        .app { display: inline-block; padding: 2px 6px; border-radius: 6px; font-size: 0.68rem; font-weight: 700; background: #e2e8f0; color: #334155; }
+        .issue { border-top: 1px solid var(--border); padding: 10px 0; cursor: pointer; }
+        .issue:first-of-type { border-top: 0; }
+        .issue .row1 { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .issue .msg { font-weight: 600; font-size: 0.88rem; margin: 6px 0 4px; word-break: break-word; }
+        .issue .meta { font-size: 0.74rem; color: var(--muted); }
+        .issue .cnt { margin-left: auto; font-weight: 700; font-size: 0.9rem; }
+        .details { display: none; margin-top: 8px; }
+        .issue.open .details { display: block; }
+        pre { background: #0f172a; color: #e2e8f0; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 0.7rem; white-space: pre-wrap; word-break: break-word; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.78rem; }
+        th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--border); vertical-align: top; }
+        th { color: var(--muted); font-weight: 600; font-size: 0.7rem; text-transform: uppercase; }
+        td.n { text-align: right; white-space: nowrap; }
+        .scroll { overflow-x: auto; }
+        .empty { color: var(--muted); font-size: 0.85rem; padding: 10px 0; }
+        .hint { color: var(--muted); font-size: 0.75rem; line-height: 1.5; }
+        .bar { height: 6px; border-radius: 4px; background: #e2e8f0; overflow: hidden; margin-top: 4px; }
+        .bar > i { display: block; height: 100%; background: var(--slow); }
+        #status { font-size: 0.8rem; color: var(--muted); }
+        #deniedBox { display: none; }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <div class="top-nav">
+        <a href="../home/accueil.html">← Accueil</a>
+        <h1>🩺 Suivi technique</h1>
+        <span id="status"></span>
+    </div>
+
+    <div id="deniedBox" class="card">Accès réservé au super-admin.</div>
+
+    <div id="content" style="display:none">
+        <div class="card">
+            <div class="filters">
+                <select id="f-period" aria-label="Période">
+                    <option value="1">Aujourd'hui</option>
+                    <option value="2">48 heures</option>
+                    <option value="7" selected>7 jours</option>
+                    <option value="30">30 jours</option>
+                </select>
+                <select id="f-app" aria-label="Application">
+                    <option value="">Les 2 applications</option>
+                    <option value="admin">Admin</option>
+                    <option value="relevage">Relevage</option>
+                </select>
+                <select id="f-village" aria-label="Village"><option value="">Tous les villages</option></select>
+                <input id="f-search" type="search" placeholder="Rechercher (message, page, utilisateur…)">
+                <button class="btn" id="btn-refresh" type="button">↻ Actualiser</button>
+            </div>
+            <div class="chips" id="f-types"></div>
+        </div>
+
+        <div class="kpis" id="kpis"></div>
+        <div style="height:14px"></div>
+
+        <div class="card">
+            <h2>Problèmes (regroupés, les plus fréquents d'abord)</h2>
+            <div id="issues"></div>
+        </div>
+
+        <div class="card">
+            <h2>Ouverture des pages (ce qui ralentit)</h2>
+            <div class="scroll"><table id="pages"></table></div>
+        </div>
+
+        <div class="card">
+            <h2>Lectures Firebase lentes ou échouées</h2>
+            <div class="scroll"><table id="reads"></table></div>
+        </div>
+
+        <div class="card">
+            <h2>Par village</h2>
+            <div class="scroll"><table id="villages"></table></div>
+        </div>
+
+        <div class="card">
+            <h2>Entretien</h2>
+            <p class="hint">
+                Chaque appareil envoie au plus 300 événements par jour (40 par page), sans doublon :
+                un même problème est compté (×N) au lieu d'être répété. Les données hors ligne partent au
+                retour de la connexion. Les événements de plus de 30 jours peuvent être supprimés ici.
+            </p>
+            <button class="btn danger" id="btn-purge" type="button">🗑️ Supprimer les événements de plus de 30 jours</button>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
+    import { getDatabase, ref, get, update, query, orderByKey, limitToLast } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+    import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+
+    const session = window.checkAccess(['président']);
+    if (!session) throw new Error('Accès refusé');
+
+    const app  = initializeApp(window.ASUFOR_FIREBASE_CONFIG);
+    const db   = getDatabase(app);
+    const auth = getAuth(app);
+    const sget = (r) => window.AsuforSync ? window.AsuforSync.safeGet(get, r) : get(r);
+    const esc  = window.escHtml || (s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+
+    const TYPES = {
+        crash:    { label: 'Plantage',        color: 'var(--crash)' },
+        error:    { label: 'Erreur',          color: 'var(--error)' },
+        freeze:   { label: 'Gel',             color: 'var(--stuck)' },
+        stuck:    { label: 'Bloqué',          color: 'var(--stuck)' },
+        lag:      { label: 'Ralenti',         color: 'var(--lag)' },
+        slow:     { label: 'Lent',            color: 'var(--slow)' },
+        net:      { label: 'Réseau',          color: 'var(--net)' },
+        resource: { label: 'Fichier manquant', color: 'var(--error)' },
+        offline:  { label: 'Hors ligne',      color: 'var(--offline)' },
+        log:      { label: 'Journal',         color: 'var(--log)' },
+        perf:     { label: 'Ouverture',       color: 'var(--perf)' }
+    };
+    const APPS = { admin: 'Admin', relevage: 'Relevage' };
+    const PER_DAY_LIMIT = 3000;
+
+    const el = (id) => document.getElementById(id);
+    const state = { events: [], villages: {}, types: new Set(Object.keys(TYPES).filter(t => t !== 'perf')) };
+
+    const pad = (n) => (n < 10 ? '0' : '') + n;
+    const dayKey = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    const lastDays = (n) => Array.from({ length: n }, (_, i) => dayKey(new Date(Date.now() - i * 86400000)));
+    const fmtMs = (ms) => ms == null ? '—' : ms >= 60000 ? Math.round(ms / 60000) + ' min' : ms >= 1000 ? (ms / 1000).toFixed(1).replace('.', ',') + ' s' : Math.round(ms) + ' ms';
+    const fmtDate = (ts) => new Date(ts).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    function ago(ts) {
+        const s = Math.max(0, (Date.now() - ts) / 1000);
+        if (s < 60) return 'à l\'instant';
+        if (s < 3600) return 'il y a ' + Math.round(s / 60) + ' min';
+        if (s < 86400) return 'il y a ' + Math.round(s / 3600) + ' h';
+        return 'il y a ' + Math.round(s / 86400) + ' j';
+    }
+    const villageName = (k) => (k && state.villages[k]) || k || '—';
+    const badge = (t) => '<span class="badge" style="background:' + (TYPES[t] || TYPES.log).color + '">' + esc((TYPES[t] || { label: t }).label) + '</span>';
+    const appTag = (a) => '<span class="app">' + esc(APPS[a] || a) + '</span>';
+    const quantile = (arr, q) => { if (!arr.length) return null; const s = arr.slice().sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(q * (s.length - 1) + 0.5))]; };
+    // Chemin Firebase sans la clé de village ni les identifiants (pour regrouper).
+    const normPath = (p) => String(p || '').replace(/Asufor\/[^/]+/, 'Asufor/{village}').replace(/\/(-[A-Za-z0-9_-]{15,}|[0-9]{4}-[0-9]{2}_[^/]+)/g, '/{id}');
+
+    // ── Chargement ────────────────────────────────────────────────────────────────────────────
+    async function load() {
+        const days = lastDays(parseInt(el('f-period').value, 10));
+        el('status').textContent = 'Chargement…';
+        try {
+            const snaps = await Promise.all(days.map(d =>
+                sget(query(ref(db, 'monitoring/events/' + d), orderByKey(), limitToLast(PER_DAY_LIMIT))).catch(e => ({ error: e, day: d }))));
+            const events = [];
+            let denied = false;
+            snaps.forEach(s => {
+                if (s && s.error) { if (/permission/i.test(String(s.error.code || s.error.message))) denied = true; return; }
+                const v = (s && s.val && s.val()) || {};
+                Object.keys(v).forEach(id => { const e = v[id]; if (e && e.type) events.push(Object.assign({ id }, e)); });
+            });
+            state.events = events.sort((a, b) => b.ts - a.ts);
+            el('status').textContent = denied
+                ? 'Lecture refusée : publier les règles Firebase « monitoring ».'
+                : events.length + ' événement(s) · ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+            fillVillages();
+            render();
+        } catch (e) {
+            console.error('Suivi technique : chargement échoué', e);
+            el('status').textContent = 'Erreur de chargement';
+        }
+    }
+
+    function fillVillages() {
+        const sel = el('f-village'), cur = sel.value;
+        const keys = new Set(Object.keys(state.villages));
+        state.events.forEach(e => { if (e.forageKey) keys.add(e.forageKey); });
+        sel.innerHTML = '<option value="">Tous les villages</option>' + [...keys].sort((a, b) => villageName(a).localeCompare(villageName(b)))
+            .map(k => '<option value="' + esc(k) + '"' + (k === cur ? ' selected' : '') + '>' + esc(villageName(k)) + '</option>').join('');
+    }
+
+    function filtered(opts = {}) {
+        const a = el('f-app').value, v = el('f-village').value, q = el('f-search').value.trim().toLowerCase();
+        return state.events.filter(e =>
+            (!a || e.app === a) && (!v || e.forageKey === v) &&
+            (opts.allTypes || state.types.has(e.type)) &&
+            (!q || [e.msg, e.page, e.user, e.path, villageName(e.forageKey)].join(' ').toLowerCase().includes(q)));
+    }
+
+    // ── Rendu ─────────────────────────────────────────────────────────────────────────────────
+    function render() { renderChips(); renderKpis(); renderIssues(); renderPages(); renderReads(); renderVillages(); }
+
+    function renderChips() {
+        el('f-types').innerHTML = Object.keys(TYPES).map(t =>
+            '<button type="button" class="chip' + (state.types.has(t) ? ' on' : '') + '" data-type="' + t + '" style="' + (state.types.has(t) ? 'background:' + TYPES[t].color : '') + '">' + esc(TYPES[t].label) + '</button>').join('');
+    }
+
+    function renderKpis() {
+        const all = filtered({ allTypes: true });
+        const sum = (types) => all.filter(e => types.includes(e.type)).reduce((n, e) => n + (e.count || 1), 0);
+        const people = (types) => new Set(all.filter(e => types.includes(e.type)).map(e => e.user || e.ua)).size;
+        const perf = all.filter(e => e.type === 'perf' && e.dur != null).map(e => e.dur);
+        const k = [
+            ['Plantages', sum(['crash']), people(['crash']) + ' appareil(s)/utilisateur(s)', 'var(--crash)'],
+            ['Erreurs', sum(['error', 'resource']), people(['error', 'resource']) + ' utilisateur(s)', 'var(--error)'],
+            ['Gels / blocages', sum(['freeze', 'stuck']), 'interface gelée ou chargement bloqué', 'var(--stuck)'],
+            ['Ralentissements', sum(['lag']), 'interface bloquée ≥ 300 ms', 'var(--lag)'],
+            ['Lectures lentes / échouées', sum(['slow', 'net']), 'Firebase ≥ 3 s ou en échec', 'var(--slow)'],
+            ['Coupures réseau', sum(['offline']), 'connexion perdue', 'var(--offline)'],
+            ['Ouverture des pages', fmtMs(quantile(perf, 0.5)), 'médiane · 90 % sous ' + fmtMs(quantile(perf, 0.9)), 'var(--perf)']
+        ];
+        el('kpis').innerHTML = k.map(([l, v, s, c]) => '<div class="kpi" style="border-left:4px solid ' + c + '"><div class="v">' + esc(v) + '</div><div class="l">' + esc(l) + '</div><div class="s">' + esc(s) + '</div></div>').join('');
+    }
+
+    function renderIssues() {
+        const groups = new Map();
+        filtered().filter(e => e.type !== 'perf').forEach(e => {
+            const key = e.app + '|' + e.type + '|' + e.msg + '|' + (e.type === 'slow' || e.type === 'net' ? normPath(e.path) : '');
+            let g = groups.get(key);
+            if (!g) groups.set(key, g = { app: e.app, type: e.type, msg: e.msg, count: 0, first: e.ts, last: e.ts, pages: new Set(), villages: new Set(), users: new Set(), vers: new Set(), maxDur: null, items: [], stack: '' });
+            g.count += e.count || 1;
+            g.first = Math.min(g.first, e.ts); g.last = Math.max(g.last, e.ts);
+            if (e.page) g.pages.add(e.page);
+            if (e.forageKey) g.villages.add(e.forageKey);
+            if (e.user) g.users.add(e.user);
+            if (e.ver) g.vers.add(e.ver);
+            if (e.dur != null) g.maxDur = Math.max(g.maxDur || 0, e.dur);
+            if (!g.stack && e.stack) g.stack = e.stack;
+            g.items.push(e);
+        });
+        const order = { crash: 0, freeze: 1, stuck: 2, error: 3, resource: 4, net: 5, slow: 6, lag: 7, offline: 8, log: 9 };
+        const list = [...groups.values()].sort((a, b) => (order[a.type] - order[b.type]) || (b.count - a.count) || (b.last - a.last));
+        if (!list.length) { el('issues').innerHTML = '<div class="empty">Aucun problème sur cette période 🎉</div>'; return; }
+        el('issues').innerHTML = list.slice(0, 200).map((g, i) =>
+            '<div class="issue" data-i="' + i + '">' +
+                '<div class="row1">' + badge(g.type) + appTag(g.app) + '<span class="meta">' + esc(ago(g.last)) + '</span><span class="cnt">×' + g.count + '</span></div>' +
+                '<div class="msg">' + esc(g.msg) + '</div>' +
+                '<div class="meta">' + esc([...g.pages].slice(0, 3).join(', ')) +
+                    ' · ' + g.villages.size + ' village(s) · ' + g.users.size + ' utilisateur(s)' +
+                    (g.maxDur != null ? ' · pire : ' + esc(fmtMs(g.maxDur)) : '') +
+                    (g.vers.size ? ' · version ' + esc([...g.vers].join(', ')) : '') + '</div>' +
+                '<div class="details">' +
+                    (g.stack ? '<pre>' + esc(g.stack) + '</pre>' : '') +
+                    '<div class="meta">Première fois : ' + esc(fmtDate(g.first)) + ' · dernière : ' + esc(fmtDate(g.last)) + '</div>' +
+                    '<div class="scroll"><table><tr><th>Quand</th><th>Village</th><th>Utilisateur</th><th>Page</th><th>Durée</th><th>×</th><th>Appareil</th></tr>' +
+                    g.items.slice(0, 30).map(e => '<tr><td>' + esc(fmtDate(e.ts)) + '</td><td>' + esc(villageName(e.forageKey)) + '</td><td>' + esc(e.user || (e.role || '—')) + '</td><td>' + esc(e.page || '') + (e.path ? '<br><small>' + esc(e.path) + '</small>' : '') + '</td><td class="n">' + esc(fmtMs(e.dur)) + '</td><td class="n">' + (e.count || 1) + '</td><td><small>' + esc(shortUa(e.ua)) + (e.net ? ' · ' + esc(e.net) : '') + (e.online === false ? ' · hors ligne' : '') + '</small></td></tr>').join('') +
+                    '</table></div>' +
+                '</div>' +
+            '</div>').join('');
+    }
+
+    function shortUa(ua) {
+        ua = String(ua || '');
+        const m = /Android [0-9.]+|iPhone OS [0-9_]+|iPad|Windows NT [0-9.]+|Mac OS X [0-9_]+/.exec(ua);
+        const b = /SamsungBrowser|Firefox|Edg|Chrome|Safari/.exec(ua);
+        return [m && m[0].replace(/_/g, '.'), b && b[0]].filter(Boolean).join(' · ') || '—';
+    }
+
+    function renderPages() {
+        const g = new Map();
+        filtered({ allTypes: true }).filter(e => e.type === 'perf' && e.dur != null).forEach(e => {
+            const k = e.app + '|' + e.page;
+            if (!g.has(k)) g.set(k, { app: e.app, page: e.page, d: [] });
+            g.get(k).d.push(e.dur);
+        });
+        const rows = [...g.values()].map(r => ({ ...r, med: quantile(r.d, 0.5), p90: quantile(r.d, 0.9), max: Math.max(...r.d) })).sort((a, b) => b.p90 - a.p90);
+        const top = rows.length ? rows[0].p90 : 1;
+        el('pages').innerHTML = rows.length
+            ? '<tr><th>Page</th><th>App</th><th class="n">Ouvertures</th><th class="n">Médiane</th><th class="n">90 %</th><th class="n">Pire</th></tr>' +
+              rows.map(r => '<tr><td>' + esc(r.page) + '<div class="bar"><i style="width:' + Math.round(100 * r.p90 / top) + '%"></i></div></td><td>' + appTag(r.app) + '</td><td class="n">' + r.d.length + '</td><td class="n">' + esc(fmtMs(r.med)) + '</td><td class="n">' + esc(fmtMs(r.p90)) + '</td><td class="n">' + esc(fmtMs(r.max)) + '</td></tr>').join('')
+            : '<tr><td class="empty">Aucune mesure sur cette période.</td></tr>';
+    }
+
+    function renderReads() {
+        const g = new Map();
+        filtered({ allTypes: true }).filter(e => e.type === 'slow' || e.type === 'net').forEach(e => {
+            const k = e.app + '|' + normPath(e.path || e.msg);
+            if (!g.has(k)) g.set(k, { app: e.app, path: normPath(e.path) || e.msg, slow: 0, fail: 0, d: [] });
+            const r = g.get(k);
+            if (e.type === 'net') r.fail += e.count || 1; else r.slow += e.count || 1;
+            if (e.dur != null) r.d.push(e.dur);
+        });
+        const rows = [...g.values()].sort((a, b) => (b.slow + b.fail) - (a.slow + a.fail));
+        el('reads').innerHTML = rows.length
+            ? '<tr><th>Chemin</th><th>App</th><th class="n">Lentes</th><th class="n">Échouées</th><th class="n">Médiane</th><th class="n">Pire</th></tr>' +
+              rows.map(r => '<tr><td>' + esc(r.path) + '</td><td>' + appTag(r.app) + '</td><td class="n">' + r.slow + '</td><td class="n">' + r.fail + '</td><td class="n">' + esc(fmtMs(quantile(r.d, 0.5))) + '</td><td class="n">' + esc(fmtMs(r.d.length ? Math.max(...r.d) : null)) + '</td></tr>').join('')
+            : '<tr><td class="empty">Aucune lecture lente ni échouée.</td></tr>';
+    }
+
+    function renderVillages() {
+        const g = new Map();
+        filtered({ allTypes: true }).forEach(e => {
+            const k = e.forageKey || '';
+            if (!g.has(k)) g.set(k, { k, crash: 0, error: 0, block: 0, slow: 0, offline: 0, users: new Set() });
+            const r = g.get(k), n = e.count || 1;
+            if (e.type === 'crash') r.crash += n;
+            else if (e.type === 'error' || e.type === 'resource') r.error += n;
+            else if (e.type === 'freeze' || e.type === 'stuck' || e.type === 'lag') r.block += n;
+            else if (e.type === 'slow' || e.type === 'net') r.slow += n;
+            else if (e.type === 'offline') r.offline += n;
+            if (e.user) r.users.add(e.user);
+        });
+        const rows = [...g.values()].sort((a, b) => (b.crash + b.error + b.block + b.slow) - (a.crash + a.error + a.block + a.slow));
+        el('villages').innerHTML = rows.length
+            ? '<tr><th>Village</th><th class="n">Plantages</th><th class="n">Erreurs</th><th class="n">Blocages</th><th class="n">Lenteurs</th><th class="n">Coupures</th><th class="n">Utilisateurs</th></tr>' +
+              rows.map(r => '<tr><td>' + esc(r.k ? villageName(r.k) : '(non connecté)') + '</td><td class="n">' + r.crash + '</td><td class="n">' + r.error + '</td><td class="n">' + r.block + '</td><td class="n">' + r.slow + '</td><td class="n">' + r.offline + '</td><td class="n">' + r.users.size + '</td></tr>').join('')
+            : '<tr><td class="empty">Aucune donnée.</td></tr>';
+    }
+
+    // ── Interactions ──────────────────────────────────────────────────────────────────────────
+    el('f-types').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-type]'); if (!b) return;
+        const t = b.dataset.type;
+        state.types.has(t) ? state.types.delete(t) : state.types.add(t);
+        render();
+    });
+    el('issues').addEventListener('click', (e) => {
+        if (e.target.closest('.details')) return;
+        const it = e.target.closest('.issue'); if (it) it.classList.toggle('open');
+    });
+    ['f-app', 'f-village'].forEach(id => el(id).addEventListener('change', render));
+    el('f-search').addEventListener('input', render);
+    el('f-period').addEventListener('change', load);
+    el('btn-refresh').addEventListener('click', load);
+    el('btn-purge').addEventListener('click', async () => {
+        if (!confirm('Supprimer définitivement les événements de plus de 30 jours ?')) return;
+        const updates = {};
+        for (let i = 31; i <= 400; i++) updates[dayKey(new Date(Date.now() - i * 86400000))] = null;
+        try {
+            await update(ref(db, 'monitoring/events'), updates);
+            alert('Anciens événements supprimés.');
+        } catch (e) {
+            console.error('Suivi technique : purge échouée', e);
+            alert('Suppression impossible : ' + (e && e.message ? e.message : e));
+        }
+    });
+
+    onAuthStateChanged(auth, async (user) => {
+        const isSuper = !!(user && session.isSuperadmin && window.ForageContext && window.ForageContext.isSuperadmin(user.email));
+        if (!isSuper) { el('deniedBox').style.display = 'block'; return; }
+        el('content').style.display = '';
+        if (window.SuperadminVillage) {
+            window.SuperadminVillage.listVillages({ db, get, ref, auth })
+                .then(list => { list.forEach(v => { state.villages[v.key] = (v.config && v.config.nom) || v.key; }); fillVillages(); render(); })
+                .catch(() => {});
+        }
+        load();
+    });
+</script>
+</body>
+</html>

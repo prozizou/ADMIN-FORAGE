@@ -1,0 +1,79 @@
+'use strict';
+// Suivi technique : capture (monitor.js) et écran super-admin (suivi/suivi.html).
+const assert = require('node:assert/strict');
+const { server, newPage, migratedSeed, FA, chromium } = require('./smoke.test.js');
+
+const day = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+
+(async () => {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'] });
+    const base = 'http://127.0.0.1:' + server.address().port;
+    try {
+        {   // Capture : plantage, erreur console (sans doublon), lecture lente, ouverture de page
+            const { page, ctx } = await newPage(browser, 'président', migratedSeed());
+            await ctx.addInitScript(() => {
+                window.__monWrites = [];
+                window.__ASUFOR_MONITOR = { flushMs: 200, writer: (path, data) => { window.__monWrites.push({ path, data }); return Promise.resolve(); } };
+            });
+            await page.goto(base + '/counter/list.html');
+            await page.waitForTimeout(500);
+            await page.evaluate(() => {
+                setTimeout(() => { throw new Error('boum test'); }, 0);
+                console.error('Erreur test', new Error('détail'));
+                console.error('Erreur test', new Error('détail'));
+                window.AsuforMonitor.timing('Lecture Firebase', 4200, { path: 'Asufor/Asufor_a/compteurs' });
+                window.AsuforMonitor.timing('Lecture Firebase', 9100, { path: 'Asufor/Asufor_a/backup', error: Object.assign(new Error('trop lent'), { code: 'TIMEOUT' }) });
+            });
+            await page.waitForTimeout(1200);
+            const writes = await page.evaluate(() => window.__monWrites);
+            const by = t => writes.filter(w => w.data.type === t);
+            assert.ok(writes.every(w => /^monitoring\/events\/\d{4}-\d{2}-\d{2}$/.test(w.path)), 'chemin par jour');
+            assert.equal(by('crash').length, 1); assert.match(by('crash')[0].data.msg, /boum test/);
+            assert.equal(by('error').length, 1, 'pas de doublon'); assert.equal(by('error')[0].data.count, 2, 'doublon compté');
+            assert.equal(by('slow')[0].data.path, 'Asufor/Asufor_a/compteurs');
+            assert.match(by('net')[0].data.msg, /TIMEOUT/);
+            assert.equal(by('perf').length, 1);
+            const d = by('crash')[0].data;
+            assert.equal(d.app, 'admin'); assert.equal(d.forageKey, FA); assert.equal(d.role, 'président'); assert.equal(d.page, '/counter/list.html');
+            assert.ok(Object.keys(d).every(k => ['app','type','msg','ts','page','count','online','ver','forageKey','role','user','dur','path','stack','ua','net'].includes(k)), 'champs autorisés par les règles');
+            console.log('  ✓ capture : plantage, erreur agrégée, lecture lente/échouée, ouverture de page');
+            await ctx.close();
+        }
+        {   // Écran super-admin
+            const t = migratedSeed();
+            const now = Date.now();
+            t.monitoring = { events: { [day()]: {
+                '-e1': { app: 'relevage', type: 'crash', msg: 'TypeError: x is undefined', ts: now - 60000, page: '/', count: 3, forageKey: FA, user: 'Agent Un (ag1)', stack: 'at clients.js:10' },
+                '-e2': { app: 'relevage', type: 'crash', msg: 'TypeError: x is undefined', ts: now - 30000, page: '/', count: 1, forageKey: FA, user: 'Agent Deux (ag2)' },
+                '-e3': { app: 'admin', type: 'slow', msg: 'Lecture Firebase lente', ts: now - 20000, page: '/statistiques/stats.html', path: 'Asufor/Asufor_a/backup', dur: 5200, count: 1, forageKey: FA },
+                '-e4': { app: 'admin', type: 'perf', msg: 'Ouverture de la page', ts: now - 10000, page: '/statistiques/stats.html', dur: 2400, count: 1 },
+                '-e5': { app: 'relevage', type: 'perf', msg: 'Ouverture de la page', ts: now - 9000, page: '/', dur: 6100, count: 1 }
+            } } };
+            const { page, ctx, errors } = await newPage(browser, 'président', t);
+            await ctx.addInitScript(() => {
+                const s = JSON.parse(localStorage.getItem('asufor_session')); s.isSuperadmin = true; localStorage.setItem('asufor_session', JSON.stringify(s));
+            });
+            // Identité super-admin simulée sans adresse réelle.
+            await page.route(/forage-context\.js/, async route => {
+                const fs = require('fs'), path = require('path');
+                const src = fs.readFileSync(path.join(__dirname, '..', '..', 'forage-context.js'), 'utf8');
+                route.fulfill({ contentType: 'text/javascript', body: src + '\nwindow.ForageContext.isSuperadmin = function () { return true; };' });
+            });
+            await page.goto(base + '/suivi/suivi.html');
+            await page.waitForSelector('#issues .issue', { timeout: 10000 });
+            const issues = await page.$$eval('#issues .issue', els => els.map(e => e.innerText));
+            assert.equal(issues.length, 2, issues.join('\n'));
+            assert.match(issues[0], /Plantage[\s\S]*Relevage[\s\S]*×4[\s\S]*TypeError[\s\S]*2 utilisateur/);
+            const pages = await page.$eval('#pages', e => e.innerText);
+            assert.match(pages, /^[\s\S]*\/\s+Relevage[\s\S]*6,1 s[\s\S]*stats\.html[\s\S]*2,4 s/);
+            const reads = await page.$eval('#reads', e => e.innerText);
+            assert.match(reads, /Asufor\/\{village\}\/backup/);
+            await page.selectOption('#f-app', 'admin');
+            assert.equal(await page.$$eval('#issues .issue', els => els.length), 1);
+            assert.deepEqual(errors, []);
+            console.log('  ✓ écran super-admin : regroupement, pages lentes, lectures lentes, filtre application');
+            await ctx.close();
+        }
+    } finally { await browser.close(); server.close(); }
+})().catch(e => { console.error('  ✗', e.message || e); process.exit(1); });

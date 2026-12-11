@@ -9,7 +9,7 @@
 //  • Page hors-ligne dédiée (offline.html) si aucune version en cache.
 //  • Support SKIP_WAITING → mise à jour immédiate déclenchée par l'utilisateur.
 
-const CACHE_NAME = 'asufor-cache-v90';
+const CACHE_NAME = 'asufor-cache-v91';
 
 // App shell relatif à la racine du scope (le SW est à la racine admin/)
 const APP_SHELL = [
@@ -31,6 +31,7 @@ const APP_SHELL = [
     './firebase-config.js',
     './forage-context.js',
     './superadmin-village.js',
+    './monitor.js',
     './abonnement-guard.js',
     './provisioning.js',
     './home/accueil.html',
@@ -47,6 +48,7 @@ const APP_SHELL = [
     './agents/agent.html',
     './admin/admin.html',
     './equipe/equipe.html',
+    './suivi/suivi.html',
     './icons/icon-192.png',
     './icons/icon-512.png',
     './icons/logo.png',
