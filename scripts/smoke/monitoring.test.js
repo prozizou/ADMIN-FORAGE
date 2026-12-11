@@ -28,7 +28,8 @@ const day = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1)
             await page.waitForTimeout(1200);
             const writes = await page.evaluate(() => window.__monWrites);
             const by = t => writes.filter(w => w.data.type === t);
-            assert.ok(writes.every(w => /^monitoring\/events\/\d{4}-\d{2}-\d{2}$/.test(w.path)), 'chemin par jour');
+            assert.ok(writes.every(w => /^monitoring\/events\/\d{4}-\d{2}-\d{2}\/[-0-9A-Za-z_]{20}$/.test(w.path)), 'chemin par jour + identifiant fixe');
+            assert.equal(new Set(writes.map(w => w.path)).size, writes.length, 'identifiants uniques');
             assert.equal(by('crash').length, 1); assert.match(by('crash')[0].data.msg, /boum test/);
             assert.equal(by('error').length, 1, 'pas de doublon'); assert.equal(by('error')[0].data.count, 2, 'doublon compté');
             assert.equal(by('slow')[0].data.path, 'Asufor/Asufor_a/compteurs');
@@ -38,6 +39,25 @@ const day = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1)
             assert.equal(d.app, 'admin'); assert.equal(d.forageKey, FA); assert.equal(d.role, 'président'); assert.equal(d.page, '/counter/list.html');
             assert.ok(Object.keys(d).every(k => ['app','type','msg','ts','page','count','online','ver','forageKey','role','user','dur','path','stack','ua','net'].includes(k)), 'champs autorisés par les règles');
             console.log('  ✓ capture : plantage, erreur agrégée, lecture lente/échouée, ouverture de page');
+            // Changement de page pendant un envoi : la page suivante renvoie la file locale encore pleine.
+            // Le même identifiant est réutilisé, donc la règle « !data.exists() » refuse le doublon.
+            const saved = await page.evaluate(() => {
+                window.AsuforMonitor.log('Événement unique');
+                return localStorage.getItem('asufor_mon_queue');
+            });
+            assert.match(saved, /"_id":"[-0-9A-Za-z_]{20}"/, 'identifiant gardé dans la file locale');
+            await page.waitForTimeout(800);
+            const first = (await page.evaluate(() => window.__monWrites)).filter(w => w.data.msg === 'Événement unique');
+            assert.equal(first.length, 1);
+            // File encore pleine à l'ouverture de la page suivante (posée après l'initialisation du test).
+            await ctx.addInitScript(() => { const q = sessionStorage.getItem('__requeue'); if (q) { sessionStorage.removeItem('__requeue'); localStorage.setItem('asufor_mon_queue', q); } });
+            await page.evaluate(q => sessionStorage.setItem('__requeue', q), saved);
+            await page.reload();
+            await page.waitForTimeout(2800); // file restaurée : envoi 2 s après l'ouverture
+            const again = (await page.evaluate(() => window.__monWrites)).filter(w => w.data.msg === 'Événement unique');
+            assert.equal(again.length, 1);
+            assert.equal(again[0].path, first[0].path, 'renvoi au même chemin (refusé par les règles)');
+            console.log('  ✓ doublons : un événement renvoyé par la page suivante garde le même identifiant');
             await ctx.close();
         }
         {   // Écran super-admin
