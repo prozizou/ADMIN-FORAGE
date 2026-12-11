@@ -622,6 +622,7 @@
     let currentSelectedMonth = "actuel";
     let archivesReady = false, archivesListening = false, archivesError = null;
     let archiveDelayTimer = null, archiveSlow = false;
+    let archiveMonths = [];         // liste des mois archivés (clés seules, lecture « shallow »)
     let ledgerReady = false, ledgerError = false, freshData = false, dataError = null;
     let dataListenerVersion = 0, printRenderQueued = false;
     let unsubArchives = null;
@@ -710,9 +711,58 @@
         exists: () => !!obj, val: () => obj,
         forEach: (cb) => { Object.keys(obj || {}).forEach(k => cb({ key: k, val: () => obj[k] })); }
     });
+    // v98 (Suivi technique : gel de 40 s à l'ouverture d'Impression) : les archives complètes du village
+    // (tous les mois, tous les relevés) ne sont plus téléchargées à chaque ouverture. Elles ne servent
+    // qu'à reconstituer les arriérés SANS grand livre : village non migré, ou archive antérieure à la
+    // migration. Sinon, seule la LISTE des mois est lue (clés seules, quelques octets).
+    function needArchives() {
+        if (!ledgerReady) return false; // décidé dès que l'état de la migration est connu
+        if (!window.ComptaUI.isMigrated()) return true;
+        const cutoff = (window.ComptaUI.getMigration() || {}).dernier_cycle || '';
+        return currentSelectedMonth !== 'actuel' && currentSelectedMonth <= cutoff;
+    }
+    function knownMonths() {
+        const set = new Set(archiveMonths);
+        Object.keys(allBackups || {}).forEach(m => set.add(m));
+        return [...set];
+    }
+    function refreshMonthSelect() {
+        const monthSelect = document.getElementById('monthFilter');
+        const active = currentSelectedMonth;
+        const months = knownMonths();
+        monthSelect.innerHTML = monthOptions().html;
+        monthSelect.value = active === 'actuel' || months.includes(active) ? active : 'actuel';
+        if (monthSelect.value !== currentSelectedMonth) window.changeMonth();
+    }
+    async function loadArchiveMonths() {
+        try {
+            const token = await auth.currentUser.getIdToken();
+            const url = new URL(P.backup.split('/').map(encodeURIComponent).join('/') + '.json', window.ASUFOR_FIREBASE_CONFIG.databaseURL.replace(/\/?$/, '/'));
+            url.searchParams.set('shallow', 'true');
+            url.searchParams.set('auth', token);
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 20000);
+            let result;
+            try {
+                const response = await fetch(url, { signal: controller.signal, cache: 'no-store', credentials: 'omit' });
+                if (!response.ok) throw new Error('ARCHIVE_LIST_' + response.status);
+                result = await response.json();
+            } finally { clearTimeout(timer); }
+            if (result !== null && (typeof result !== 'object' || Array.isArray(result))) throw new Error('ARCHIVE_LIST_INVALID');
+            archiveMonths = Object.keys(result || {}).filter(m => /^\d{4}-\d{2}$/.test(m)).sort();
+            refreshMonthSelect();
+        } catch (err) {
+            // Liste indisponible (réseau, ancien navigateur) : repli sur l'écoute complète, comme avant.
+            console.warn('[Impression] Liste des archives :', err && (err.name || err.message));
+            ensureArchiveListener();
+        }
+    }
+    // Archives complètes uniquement quand le calcul en a besoin.
+    function syncArchiveNeed() { if (needArchives()) ensureArchiveListener(); }
+
     function monthOptions(active) {
         let html = '<option value="actuel">📅 Mois Actuel</option>';
-        Object.keys(allBackups || {}).sort().reverse().forEach(month => { html += `<option value="${month}">🗂️ Archive : ${month}</option>`; });
+        knownMonths().sort().reverse().forEach(month => { html += `<option value="${month}">🗂️ Archive : ${month}</option>`; });
         return { html, active };
     }
 
@@ -722,7 +772,7 @@
         monthSelect.innerHTML = monthOptions().html;
         monthSelect.value = 'actuel';
         window.changeMonth();
-        ensureArchiveListener();
+        loadArchiveMonths();
     }
 
     // Une écoute persistante reçoit les mises à jour et reprend avec le SDK au retour du réseau.
@@ -748,11 +798,7 @@
                 allBackups = snapshot.exists() ? snapshot.val() : {};
                 archivesReady = true; archivesError = null; archiveSlow = false;
                 clearTimeout(archiveDelayTimer);
-                const monthSelect = document.getElementById('monthFilter');
-                const active = currentSelectedMonth;
-                monthSelect.innerHTML = monthOptions().html;
-                monthSelect.value = active === 'actuel' || Object.prototype.hasOwnProperty.call(allBackups, active) ? active : 'actuel';
-                if (monthSelect.value !== currentSelectedMonth) window.changeMonth();
+                refreshMonthSelect();
                 schedulePrintRender();
             }, onError);
             if (Sync) Sync.track('impression:archives', un);
@@ -760,7 +806,7 @@
         } catch (err) { onError(err); }
     }
 
-    function invoicesReady() { return archivesReady && ledgerReady && freshData && !archivesError && !dataError; }
+    function invoicesReady() { return ledgerReady && freshData && !dataError && (!needArchives() || (archivesReady && !archivesError)); }
 
     function schedulePrintRender() {
         if (printRenderQueued) return;
@@ -782,11 +828,12 @@
         document.getElementById('actionBar').classList.remove('visible');
         document.body.classList.remove('has-selection', 'preview-mode');
         document.getElementById('print-zone').innerHTML = '';
-        const message = archivesError ? 'Impossible de charger les archives. Réessayez.'
+        const archivesMatter = needArchives();
+        const message = archivesMatter && archivesError ? 'Impossible de charger les archives. Réessayez.'
             : dataError ? 'Impossible de charger les relevés. Réessayez.'
             : ledgerError ? 'Impossible de vérifier la comptabilité. Réessayez.'
             : Sync && Sync.status() === 'offline' ? 'Données locales affichées. Reconnectez-vous pour vérifier les montants.'
-            : archiveSlow ? 'Le chargement des archives prend plus de temps. Les factures seront disponibles après vérification.'
+            : archivesMatter && archiveSlow ? 'Le chargement des archives prend plus de temps. Les factures seront disponibles après vérification.'
             : 'Vérification des factures en cours…';
         document.getElementById('print-loading-message').textContent = message;
         const list = document.getElementById('list-container');
@@ -804,13 +851,14 @@
         window.filterList();
     }
 
-    window.retryPrintLoading = () => { if (Sync) Sync.retry('badge'); else { ensureArchiveListener(true); attachData(true); } };
+    window.retryPrintLoading = () => { if (Sync) Sync.retry('badge'); else { if (needArchives()) ensureArchiveListener(true); attachData(true); } };
 
     // ── Changement de mois ──
     window.changeMonth = function() {
         currentSelectedMonth = document.getElementById('monthFilter').value;
         manualOverrides = {};
         updateBanner();
+        syncArchiveNeed();
         attachData(false);
     };
 
@@ -848,16 +896,23 @@
 
     // Réattacher les relevés immédiatement, sans attendre le téléchargement des archives.
     function resyncAll(reason) {
-        ensureArchiveListener((reason === 'badge' || reason === 'loader-retry') && !archivesReady);
+        if (needArchives() || archivesListening) ensureArchiveListener((reason === 'badge' || reason === 'loader-retry') && !archivesReady);
+        else loadArchiveMonths(); // liste des mois à jour (une clôture a pu ajouter une archive)
         attachData(true);
         schedulePrintRender();
-        return !archivesError && !dataError;
+        return !(needArchives() && archivesError) && !dataError;
     }
 
     // ══════════════════════════════════════════
     // RENDU DE LA LISTE
     // ══════════════════════════════════════════
+    // Suivi technique : durée du calcul + affichage des factures (signalé s'il dépasse 3 s).
     function renderData(snap) {
+        const t0 = performance.now();
+        try { return renderDataNow(snap); }
+        finally { try { if (window.AsuforMonitor && invoicesReady()) window.AsuforMonitor.timing('Calcul des factures (Impression)', Math.round(performance.now() - t0), { path: currentSelectedMonth }); } catch (_) {} }
+    }
+    function renderDataNow(snap) {
         if (!invoicesReady()) { renderPendingInvoices(); return; }
         document.getElementById('print-loading').hidden = true;
         document.getElementById('invoice-summary').setAttribute('aria-busy', 'false');
@@ -873,7 +928,7 @@
         // On indexe les backups UNE fois par rendu (perf), puis on délègue tout
         // le calcul facture/arriérés/anomalies au module commun. Fini les
         // divergences de logique entre impression et statistiques.
-        const indexedBackups = window.Billing.indexBackups(allBackups);
+        const indexedBackups = needArchives() ? window.Billing.indexBackups(allBackups) : [];
 
         // ── v7 : arriérés et avances depuis le GRAND LIVRE (compta.js) une fois la migration faite ;
         //    avant (ou pour une archive antérieure à la migration) : reconstitution historique (billing.js).
@@ -1242,6 +1297,7 @@
             window.ComptaUI.subscribe((st, mig, ready, info) => {
                 ledgerReady = ready && (!info || info.status === 'ready');
                 ledgerError = !!info && (info.status === 'error' || info.status === 'degraded');
+                syncArchiveNeed();
                 schedulePrintRender();
             });
             if (Sync && !window.__impSyncOn) { window.__impSyncOn = true; Sync.init({ db, ref, onValue, goOffline, goOnline }); Sync.onResync(resyncAll); Sync.onState(() => { if (!invoicesReady()) schedulePrintRender(); }); }
