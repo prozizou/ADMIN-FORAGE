@@ -119,9 +119,19 @@
         var y = Sync();
         if (y) y.track('compta:' + n, un); else { if (live.unsubs[n]) { try { live.unsubs[n](); } catch (_) {} } live.unsubs[n] = un; }
     }
-    /** Filet de sécurité : si un nœud n'a rien reçu au bout de quelques secondes, lecture directe protégée. */
+    /**
+     * Filet de sécurité : si un nœud n'a toujours rien reçu, lecture directe protégée.
+     * ⚠️ Une lecture lancée pendant que l'écoute du même nœud télécharge encore RETÉLÉCHARGE tout
+     * le nœud (le SDK n'a pas encore de copie complète) : en 3G, le Suivi technique montrait la
+     * comptabilité téléchargée deux fois. On attend donc longtemps (20 s), on ne déclenche jamais
+     * hors connexion (la reconnexion relance l'écoute), et on le signale pour mesurer les vrais cas.
+     */
     function hydrateMissing() {
-        NODES.filter(function (n) { return !live.got[n]; }).forEach(function (n) {
+        var missing = NODES.filter(function (n) { return !live.got[n]; });
+        if (missing.length) {
+            try { if (root.AsuforMonitor) root.AsuforMonitor.log('Comptabilité : écoute sans réponse, lecture de secours', { path: missing.join(',') }); } catch (_) {}
+        }
+        missing.forEach(function (n) {
             readNode(n).then(function (snap) {
                 if (live.got[n]) return;
                 setNode(n, snap); fire();
@@ -143,8 +153,18 @@
             if (keepSubscriptionsOnResume && y._state.connected === true && lastInfo.status === 'ready' && (why === 'visible' || why === 'pageshow-bfcache')) force = false;
             return restart(force);
         });
-        var ms = (root.__ASUFOR_SYNC && root.__ASUFOR_SYNC.hydrate) || 6000;
-        live.hydrate = setTimeout(function () { if (!ready) hydrateMissing(); }, ms);
+        armHydrate();
+    }
+    function armHydrate() {
+        clearTimeout(live.hydrate);
+        var ms = (root.__ASUFOR_SYNC && root.__ASUFOR_SYNC.hydrate) || 20000;
+        live.hydrate = setTimeout(function tick() {
+            if (ready || !live.on) return;
+            var y = Sync();
+            // Hors connexion : une lecture échouerait aussi ; on réessaie plus tard (la reconnexion relance l'écoute).
+            if (y && y._state && y._state.connected === false) { live.hydrate = setTimeout(tick, 2000); return; }
+            hydrateMissing();
+        }, ms);
     }
     /**
      * Relance l'écoute : nœuds en échec ou jamais reçus toujours ; tous les nœuds si `force` (retour d'arrière-plan,
@@ -153,7 +173,8 @@
     function restart(force) {
         if (!live.on) return Promise.resolve();
         NODES.forEach(function (n) { if (force || live.failed[n] || !live.got[n]) attach(n); });
-        if (!ready) hydrateMissing();
+        // Pas de lecture immédiate en plus de l'écoute relancée (double téléchargement) : filet réarmé.
+        if (!ready) armHydrate();
         return Promise.resolve();
     }
     function retry() { return restart(true); }

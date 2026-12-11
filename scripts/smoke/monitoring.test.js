@@ -91,6 +91,28 @@ const day = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1)
             assert.equal(anon.evenements, undefined);
             assert.ok(!JSON.stringify(anon).includes('Agent Un'), 'aucun nom en mode anonyme');
             assert.ok(anon.problemes[0].exemples.every(e => /^utilisateur_\d+$/.test(e.utilisateur)));
+            // Réinitialisation : tout est supprimé, puis les événements antérieurs arrivés en retard sont ignorés.
+            await page.click('#btn-reset');
+            await page.waitForFunction(() => /depuis la réinitialisation/.test(document.getElementById('status').textContent), null, { timeout: 5000 });
+            const ev = await page.evaluate(() => window.__DB.tree.monitoring.events);
+            const all = Object.values(ev).flatMap(d => Object.values(d));
+            assert.equal(all.length, 1, 'seul le repère de réinitialisation reste');
+            assert.equal(all[0].msg, 'Suivi technique réinitialisé');
+            assert.equal(await page.$$eval('#issues .issue', els => els.length), 0);
+            const resetTs = all[0].ts;
+            await page.evaluate(([d, ts]) => {
+                const day = window.__DB.tree.monitoring.events[d];
+                day['-late'] = { app: 'relevage', type: 'crash', msg: 'Ancien plantage envoyé en retard', ts: ts - 60000, page: '/', count: 1 };
+                day['-new'] = { app: 'admin', type: 'error', msg: 'Nouvelle erreur', ts: ts + 1000, page: '/x', count: 1 };
+            }, [day(), resetTs]);
+            await page.click('#btn-refresh');
+            await page.waitForFunction(() => document.querySelectorAll('#issues .issue').length === 1, null, { timeout: 5000 });
+            assert.match(await page.$eval('#issues', e => e.innerText), /Nouvelle erreur/);
+            const [dl3] = await Promise.all([page.waitForEvent('download'), page.click('#x-download')]);
+            const after = JSON.parse(fs.readFileSync(await dl3.path(), 'utf8'));
+            assert.equal(after.filtres.reinitialise_le, new Date(resetTs).toISOString());
+            assert.equal(after.problemes.length, 1);
+            console.log('  ✓ réinitialisation : tout supprimé, anciens événements tardifs ignorés');
             assert.deepEqual(errors, []);
             console.log('  ✓ export JSON : résumé, événements bruts, mode anonyme');
             console.log('  ✓ écran super-admin : regroupement, pages lentes, lectures lentes, filtre application');

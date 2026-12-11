@@ -71,7 +71,7 @@ export const update = async (r, updates) => { if (DB().denyWrites) throw Object.
   DB().writes.push(JSON.parse(JSON.stringify(updates))); for (const [k, v] of Object.entries(updates)) setAt((r.path ? r.path + '/' : '') + k, v);
   notifyAll(); };
 export const set = async (r, v) => { setAt(r.path, v); notifyAll(); };
-export const push = (r) => { const store = rootWindow().__DB; const n = store.pushN = (store.pushN || 0) + 1; return { key: '-Pid' + n, path: r.path + '/-Pid' + n }; };
+export const push = (r, v) => { const store = rootWindow().__DB; const n = store.pushN = (store.pushN || 0) + 1; const child = { key: '-Pid' + n, path: r.path + '/-Pid' + n }; if (v === undefined) return child; setAt(child.path, v); notifyAll(); return Promise.resolve(child); };
 export const onValue = (r, cb, errCb) => {
   DB().onValuePaths = (DB().onValuePaths || []).concat([r.path]);
   if (r.path === '.info/connected') { const fire = () => cb(snap(r.path, DB().connected !== false && !DB().paused)); DB().connListeners = (DB().connListeners || []).concat([fire]); setTimeout(fire, 0); return () => { DB().connListeners = DB().connListeners.filter(x => x !== fire); }; }

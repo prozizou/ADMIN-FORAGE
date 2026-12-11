@@ -1,15 +1,25 @@
-// sw.js — Service Worker Satigué Eau v88 (professionnel)
+// sw.js — Service Worker Satigué Eau
 //
-// Stratégie :
-//  • App shell (HTML/JS/CSS/icônes locaux) pré-cachés à l'installation.
-//  • Network-first pour la navigation et les ressources locales : on privilégie
-//    toujours la version en ligne (données Firebase à jour), le cache ne sert
-//    que de secours hors-ligne.
-//  • Firebase / CDN / Google Fonts : jamais mis en cache (évite conflits d'auth).
+// Stratégie (v93, d'après le Suivi technique : 11 à 14 s par ouverture de page en 3G) :
+//  • App shell (pages, scripts, styles, icônes locaux, liste APP_SHELL) : CACHE D'ABORD.
+//    Le téléphone affiche la page sans attendre le réseau. Les fichiers sont pré-cachés
+//    ensemble, en une fois, à l'installation de chaque nouvelle version (cache: 'reload'
+//    pour ne jamais reprendre une copie périmée du cache HTTP) : pages et scripts restent
+//    toujours d'une même version, jamais mélangés.
+//  • SDK Firebase (www.gstatic.com/firebasejs/<version>/…) : cache d'abord. Ces URL portent
+//    leur numéro de version et ne changent jamais ; cache séparé, conservé entre versions.
+//  • Autres ressources locales : réseau d'abord, cache en secours hors ligne.
+//  • Données Firebase (firebaseio.com), Auth, autres CDN : jamais mis en cache.
 //  • Page hors-ligne dédiée (offline.html) si aucune version en cache.
-//  • Support SKIP_WAITING → mise à jour immédiate déclenchée par l'utilisateur.
+//
+// ⚠️ RÈGLE ABSOLUE : à CHAQUE modification d'un fichier de l'application, incrémenter
+//    CACHE_NAME ci-dessous. Sinon les téléphones gardent l'ancienne version (cache d'abord).
+//    Le changement de sw.js déclenche l'installation de la nouvelle version, puis pwa.js
+//    recharge la page automatiquement (controllerchange).
 
-const CACHE_NAME = 'asufor-cache-v92';
+const CACHE_NAME = 'asufor-cache-v94';
+// SDK Firebase : URL versionnées immuables, cache conservé d'une version de l'app à l'autre.
+const SDK_CACHE = 'asufor-firebase-sdk';
 
 // App shell relatif à la racine du scope (le SW est à la racine admin/)
 const APP_SHELL = [
@@ -52,6 +62,9 @@ const APP_SHELL = [
     './icons/icon-192.png',
     './icons/icon-512.png',
     './icons/logo.png',
+    './icons/apple-touch-icon.png',
+    './icons/favicon-16.png',
+    './icons/favicon-32.png',
 ];
 
 // Domaines à ne JAMAIS mettre en cache localement
@@ -75,21 +88,21 @@ function shouldCache(url) {
 
 // ── INSTALL : pré-cache de l'app shell ──
 self.addEventListener('install', (e) => {
-    console.log('[SW] Installation v88');
+    console.log('[SW] Installation ' + CACHE_NAME);
     e.waitUntil(
         caches.open(CACHE_NAME).then(cache =>
             // addAll échoue si un seul fichier manque → on tolère les absences
-            Promise.allSettled(APP_SHELL.map(u => cache.add(u)))
+            Promise.allSettled(APP_SHELL.map(u => cache.add(new Request(u, { cache: 'reload' }))))
         ).then(() => self.skipWaiting())
     );
 });
 
 // ── ACTIVATE : purge des anciens caches ──
 self.addEventListener('activate', (e) => {
-    console.log('[SW] Activation v88');
+    console.log('[SW] Activation ' + CACHE_NAME);
     e.waitUntil(
         caches.keys().then(keys =>
-            Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => {
+            Promise.all(keys.filter(k => k !== CACHE_NAME && k !== SDK_CACHE).map(k => {
                 console.log('[SW] Suppression ancien cache :', k);
                 return caches.delete(k);
             }))
@@ -102,40 +115,71 @@ self.addEventListener('message', (e) => {
     if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
-// ── FETCH : network-first avec secours cache + page hors-ligne ──
+// URL absolues de l'app shell (sans paramètres) : servies depuis le cache d'abord.
+const SHELL_URLS = new Set(APP_SHELL.map(u => new URL(u, self.registration.scope).href));
+const isFirebaseSdk = (url) => /^https:\/\/www\.gstatic\.com\/firebasejs\/[0-9][^/]*\//.test(url);
+const stripSearch = (url) => { const u = new URL(url); u.search = ''; u.hash = ''; return u.href; };
+
+function offlineResponse(req) {
+    if (req.destination === 'document' || req.mode === 'navigate') {
+        return caches.match('./offline.html').then(off =>
+            off || new Response(
+                '<!doctype html><meta charset="utf-8"><title>Hors ligne</title>' +
+                '<body style="font-family:system-ui;text-align:center;padding:48px;background:#0f172a;color:#fff">' +
+                '<h2>📡 Hors ligne</h2><p>Reconnectez-vous pour accéder à Satigué Eau.</p></body>',
+                { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+            )
+        );
+    }
+    return Promise.resolve(new Response('', { status: 503 }));
+}
+
+function cacheable(response) {
+    return response && response.status === 200 && (response.type === 'basic' || response.type === 'cors') && !response.bodyUsed;
+}
+
+// ── FETCH ──
 self.addEventListener('fetch', (e) => {
     const req = e.request;
     const url = req.url;
+    if (req.method !== 'GET') return;
 
-    if (req.method !== 'GET' || !shouldCache(url)) return;
+    // 1) SDK Firebase versionné : cache d'abord (cache séparé, jamais purgé par les versions).
+    if (isFirebaseSdk(url)) {
+        e.respondWith(
+            // Téléchargé en mode CORS (gstatic l'autorise) même pour un <script> classique : la réponse est
+            // lisible (statut vérifié) au lieu d'être « opaque », donc jamais une erreur mise en cache.
+            caches.open(SDK_CACHE).then(cache => cache.match(url, { ignoreVary: true }).then(hit => hit ||
+                fetch(url, { mode: 'cors', credentials: 'omit' }).then(response => {
+                    if (cacheable(response)) cache.put(url, response.clone()).catch(() => {});
+                    return response;
+                }, () => fetch(req))))
+        );
+        return;
+    }
 
+    if (!shouldCache(url)) return;
+
+    // 2) App shell : cache d'abord (version cohérente pré-cachée à l'installation), réseau si absent.
+    const shellKey = stripSearch(url);
+    if (SHELL_URLS.has(shellKey)) {
+        e.respondWith(
+            caches.open(CACHE_NAME).then(cache => cache.match(shellKey, { ignoreVary: true }).then(hit => hit || fetch(req).then(response => {
+                if (cacheable(response) && response.type === 'basic') cache.put(shellKey, response.clone()).catch(() => {});
+                return response;
+            }).catch(() => offlineResponse(req))))
+        );
+        return;
+    }
+
+    // 3) Autres ressources locales : réseau d'abord, cache en secours.
     e.respondWith(
         fetch(req).then(response => {
-            if (
-                response &&
-                response.status === 200 &&
-                (response.type === 'basic' || response.type === 'cors') &&
-                !response.bodyUsed
-            ) {
+            if (cacheable(response)) {
                 const clone = response.clone();
                 caches.open(CACHE_NAME).then(c => c.put(req, clone).catch(() => {}));
             }
             return response;
-        }).catch(() =>
-            caches.match(req).then(cached => {
-                if (cached) return cached;
-                if (req.destination === 'document' || req.mode === 'navigate') {
-                    return caches.match('./offline.html').then(off =>
-                        off || new Response(
-                            '<!doctype html><meta charset="utf-8"><title>Hors ligne</title>' +
-                            '<body style="font-family:system-ui;text-align:center;padding:48px;background:#0f172a;color:#fff">' +
-                            '<h2>📡 Hors ligne</h2><p>Reconnectez-vous pour accéder à Satigué Eau.</p></body>',
-                            { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
-                        )
-                    );
-                }
-                return new Response('', { status: 503 });
-            })
-        )
+        }).catch(() => caches.match(req).then(cached => cached || offlineResponse(req)))
     );
 });
