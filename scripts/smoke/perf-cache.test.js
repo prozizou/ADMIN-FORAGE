@@ -74,5 +74,23 @@ const FAKE_SDK = 'export const initializeApp = () => ({}); export const getApps 
             console.log('  ✓ comptabilité lente : écoute seule, aucun téléchargement en double');
             await ctx.close();
         }
+        {   // 3) v100 : connexion active + écoute plus lente que le filet de secours (1 s < 4 s) → aucune lecture
+            //    de secours (l'écoute télécharge encore ; une lecture en parallèle doublait le téléchargement en 3G).
+            const base = 'http://127.0.0.1:' + server.address().port;
+            const root = 'Asufor/' + FA;
+            const { page, ctx, errors } = await newPage(browser, 'président', migratedSeed());
+            await page.addInitScript(root => {
+                window.__ASUFOR_SYNC = { hydrate: 1000, hydrateConnected: 60000 };
+                window.__DB.listenDelays = {};
+                ['factures', 'paiements', 'affectations', 'ajustements', 'soldes', 'migration_comptable/v1'].forEach(n => { window.__DB.listenDelays[root + '/' + n] = 4000; });
+            }, root);
+            await page.goto(base + '/statistiques/stats.html');
+            await page.waitForFunction(() => window.ComptaUI && window.ComptaUI.isReady(), null, { timeout: 15000 });
+            const dup = await page.evaluate(root => window.__DB.reads.filter(p => /\/(factures|paiements|affectations|ajustements|soldes|migration_comptable\/v1)$/.test(p) && p.startsWith(root)), root);
+            assert.deepEqual(dup, [], 'lecture de secours pendant le téléchargement : ' + dup.join(', '));
+            assert.deepEqual(errors, []);
+            console.log('  ✓ connexion active, écoute lente (> filet) : pas de lecture de secours, aucun double téléchargement');
+            await ctx.close();
+        }
     } finally { await browser.close(); server.close(); swServer.close(); }
 })().catch(e => { console.error('  ✗', e.message || e); process.exit(1); });
