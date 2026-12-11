@@ -105,6 +105,7 @@
                 <select id="f-village" aria-label="Village"><option value="">Tous les villages</option></select>
                 <input id="f-search" type="search" placeholder="Rechercher (message, page, utilisateur…)">
                 <button class="btn" id="btn-refresh" type="button">↻ Actualiser</button>
+                <button class="btn" id="btn-json" type="button" title="Exporter les logs filtrés en JSON">⬇️ JSON</button>
             </div>
             <div class="chips" id="f-types"></div>
         </div>
@@ -130,6 +131,22 @@
         <div class="card">
             <h2>Par village</h2>
             <div class="scroll"><table id="villages"></table></div>
+        </div>
+
+        <div class="card">
+            <h2>📤 Exporter les logs (JSON)</h2>
+            <p class="hint">
+                Selon les filtres ci-dessus : résumé (problèmes regroupés avec traces, pages et lectures lentes,
+                villages) et, si coché, tous les événements bruts. À envoyer pour analyse et correction des lenteurs.
+            </p>
+            <label class="hint"><input type="checkbox" id="x-events" checked> Inclure les événements bruts</label><br>
+            <label class="hint"><input type="checkbox" id="x-anon"> Anonymiser (sans noms d'utilisateurs ni détails d'appareil)</label>
+            <div class="filters" style="margin-top:10px">
+                <button class="btn" id="x-download" type="button">⬇️ Télécharger</button>
+                <button class="btn" id="x-share" type="button">📤 Partager</button>
+                <button class="btn" id="x-copy" type="button">📋 Copier</button>
+            </div>
+            <div class="hint" id="x-status" style="margin-top:8px"></div>
         </div>
 
         <div class="card">
@@ -246,24 +263,24 @@
             '<button type="button" class="chip' + (state.types.has(t) ? ' on' : '') + '" data-type="' + t + '" style="' + (state.types.has(t) ? 'background:' + TYPES[t].color : '') + '">' + esc(TYPES[t].label) + '</button>').join('');
     }
 
-    function renderKpis() {
+    // ── Calculs (partagés par l'affichage et l'export JSON) ───────────────────────────────────
+    const ORDER = { crash: 0, freeze: 1, stuck: 2, error: 3, resource: 4, net: 5, slow: 6, lag: 7, offline: 8, log: 9 };
+
+    function computeKpis() {
         const all = filtered({ allTypes: true });
         const sum = (types) => all.filter(e => types.includes(e.type)).reduce((n, e) => n + (e.count || 1), 0);
         const people = (types) => new Set(all.filter(e => types.includes(e.type)).map(e => e.user || e.ua)).size;
         const perf = all.filter(e => e.type === 'perf' && e.dur != null).map(e => e.dur);
-        const k = [
-            ['Plantages', sum(['crash']), people(['crash']) + ' appareil(s)/utilisateur(s)', 'var(--crash)'],
-            ['Erreurs', sum(['error', 'resource']), people(['error', 'resource']) + ' utilisateur(s)', 'var(--error)'],
-            ['Gels / blocages', sum(['freeze', 'stuck']), 'interface gelée ou chargement bloqué', 'var(--stuck)'],
-            ['Ralentissements', sum(['lag']), 'interface bloquée ≥ 300 ms', 'var(--lag)'],
-            ['Lectures lentes / échouées', sum(['slow', 'net']), 'Firebase ≥ 3 s ou en échec', 'var(--slow)'],
-            ['Coupures réseau', sum(['offline']), 'connexion perdue', 'var(--offline)'],
-            ['Ouverture des pages', fmtMs(quantile(perf, 0.5)), 'médiane · 90 % sous ' + fmtMs(quantile(perf, 0.9)), 'var(--perf)']
-        ];
-        el('kpis').innerHTML = k.map(([l, v, s, c]) => '<div class="kpi" style="border-left:4px solid ' + c + '"><div class="v">' + esc(v) + '</div><div class="l">' + esc(l) + '</div><div class="s">' + esc(s) + '</div></div>').join('');
+        return {
+            plantages: sum(['crash']), plantages_utilisateurs: people(['crash']),
+            erreurs: sum(['error', 'resource']), erreurs_utilisateurs: people(['error', 'resource']),
+            gels_blocages: sum(['freeze', 'stuck']), ralentissements: sum(['lag']),
+            lectures_lentes_ou_echouees: sum(['slow', 'net']), coupures_reseau: sum(['offline']),
+            ouverture_pages_mediane_ms: quantile(perf, 0.5), ouverture_pages_p90_ms: quantile(perf, 0.9), ouvertures_mesurees: perf.length
+        };
     }
 
-    function renderIssues() {
+    function computeIssues() {
         const groups = new Map();
         filtered().filter(e => e.type !== 'perf').forEach(e => {
             const key = e.app + '|' + e.type + '|' + e.msg + '|' + (e.type === 'slow' || e.type === 'net' ? normPath(e.path) : '');
@@ -279,8 +296,66 @@
             if (!g.stack && e.stack) g.stack = e.stack;
             g.items.push(e);
         });
-        const order = { crash: 0, freeze: 1, stuck: 2, error: 3, resource: 4, net: 5, slow: 6, lag: 7, offline: 8, log: 9 };
-        const list = [...groups.values()].sort((a, b) => (order[a.type] - order[b.type]) || (b.count - a.count) || (b.last - a.last));
+        return [...groups.values()].sort((a, b) => (ORDER[a.type] - ORDER[b.type]) || (b.count - a.count) || (b.last - a.last));
+    }
+
+    function computePages() {
+        const g = new Map();
+        filtered({ allTypes: true }).filter(e => e.type === 'perf' && e.dur != null).forEach(e => {
+            const k = e.app + '|' + e.page;
+            if (!g.has(k)) g.set(k, { app: e.app, page: e.page, d: [], slowNets: {} });
+            const r = g.get(k);
+            r.d.push(e.dur);
+            if (e.net) r.slowNets[e.net] = (r.slowNets[e.net] || 0) + 1;
+        });
+        return [...g.values()].map(r => ({ ...r, med: quantile(r.d, 0.5), p90: quantile(r.d, 0.9), max: Math.max(...r.d) })).sort((a, b) => b.p90 - a.p90);
+    }
+
+    function computeReads() {
+        const g = new Map();
+        filtered({ allTypes: true }).filter(e => e.type === 'slow' || e.type === 'net').forEach(e => {
+            const k = e.app + '|' + normPath(e.path || e.msg);
+            if (!g.has(k)) g.set(k, { app: e.app, path: normPath(e.path) || e.msg, slow: 0, fail: 0, d: [], errors: new Set() });
+            const r = g.get(k);
+            if (e.type === 'net') { r.fail += e.count || 1; r.errors.add(e.msg); } else r.slow += e.count || 1;
+            if (e.dur != null) r.d.push(e.dur);
+        });
+        return [...g.values()].sort((a, b) => (b.slow + b.fail) - (a.slow + a.fail));
+    }
+
+    function computeVillages() {
+        const g = new Map();
+        filtered({ allTypes: true }).forEach(e => {
+            const k = e.forageKey || '';
+            if (!g.has(k)) g.set(k, { k, crash: 0, error: 0, block: 0, slow: 0, offline: 0, users: new Set() });
+            const r = g.get(k), n = e.count || 1;
+            if (e.type === 'crash') r.crash += n;
+            else if (e.type === 'error' || e.type === 'resource') r.error += n;
+            else if (e.type === 'freeze' || e.type === 'stuck' || e.type === 'lag') r.block += n;
+            else if (e.type === 'slow' || e.type === 'net') r.slow += n;
+            else if (e.type === 'offline') r.offline += n;
+            if (e.user) r.users.add(e.user);
+        });
+        return [...g.values()].sort((a, b) => (b.crash + b.error + b.block + b.slow) - (a.crash + a.error + a.block + a.slow));
+    }
+
+    // ── Affichage ─────────────────────────────────────────────────────────────────────────────
+    function renderKpis() {
+        const k = computeKpis();
+        const cards = [
+            ['Plantages', k.plantages, k.plantages_utilisateurs + ' appareil(s)/utilisateur(s)', 'var(--crash)'],
+            ['Erreurs', k.erreurs, k.erreurs_utilisateurs + ' utilisateur(s)', 'var(--error)'],
+            ['Gels / blocages', k.gels_blocages, 'interface gelée ou chargement bloqué', 'var(--stuck)'],
+            ['Ralentissements', k.ralentissements, 'interface bloquée ≥ 300 ms', 'var(--lag)'],
+            ['Lectures lentes / échouées', k.lectures_lentes_ou_echouees, 'Firebase ≥ 3 s ou en échec', 'var(--slow)'],
+            ['Coupures réseau', k.coupures_reseau, 'connexion perdue', 'var(--offline)'],
+            ['Ouverture des pages', fmtMs(k.ouverture_pages_mediane_ms), 'médiane · 90 % sous ' + fmtMs(k.ouverture_pages_p90_ms), 'var(--perf)']
+        ];
+        el('kpis').innerHTML = cards.map(([l, v, s, c]) => '<div class="kpi" style="border-left:4px solid ' + c + '"><div class="v">' + esc(v) + '</div><div class="l">' + esc(l) + '</div><div class="s">' + esc(s) + '</div></div>').join('');
+    }
+
+    function renderIssues() {
+        const list = computeIssues();
         if (!list.length) { el('issues').innerHTML = '<div class="empty">Aucun problème sur cette période 🎉</div>'; return; }
         el('issues').innerHTML = list.slice(0, 200).map((g, i) =>
             '<div class="issue" data-i="' + i + '">' +
@@ -308,13 +383,7 @@
     }
 
     function renderPages() {
-        const g = new Map();
-        filtered({ allTypes: true }).filter(e => e.type === 'perf' && e.dur != null).forEach(e => {
-            const k = e.app + '|' + e.page;
-            if (!g.has(k)) g.set(k, { app: e.app, page: e.page, d: [] });
-            g.get(k).d.push(e.dur);
-        });
-        const rows = [...g.values()].map(r => ({ ...r, med: quantile(r.d, 0.5), p90: quantile(r.d, 0.9), max: Math.max(...r.d) })).sort((a, b) => b.p90 - a.p90);
+        const rows = computePages();
         const top = rows.length ? rows[0].p90 : 1;
         el('pages').innerHTML = rows.length
             ? '<tr><th>Page</th><th>App</th><th class="n">Ouvertures</th><th class="n">Médiane</th><th class="n">90 %</th><th class="n">Pire</th></tr>' +
@@ -323,15 +392,7 @@
     }
 
     function renderReads() {
-        const g = new Map();
-        filtered({ allTypes: true }).filter(e => e.type === 'slow' || e.type === 'net').forEach(e => {
-            const k = e.app + '|' + normPath(e.path || e.msg);
-            if (!g.has(k)) g.set(k, { app: e.app, path: normPath(e.path) || e.msg, slow: 0, fail: 0, d: [] });
-            const r = g.get(k);
-            if (e.type === 'net') r.fail += e.count || 1; else r.slow += e.count || 1;
-            if (e.dur != null) r.d.push(e.dur);
-        });
-        const rows = [...g.values()].sort((a, b) => (b.slow + b.fail) - (a.slow + a.fail));
+        const rows = computeReads();
         el('reads').innerHTML = rows.length
             ? '<tr><th>Chemin</th><th>App</th><th class="n">Lentes</th><th class="n">Échouées</th><th class="n">Médiane</th><th class="n">Pire</th></tr>' +
               rows.map(r => '<tr><td>' + esc(r.path) + '</td><td>' + appTag(r.app) + '</td><td class="n">' + r.slow + '</td><td class="n">' + r.fail + '</td><td class="n">' + esc(fmtMs(quantile(r.d, 0.5))) + '</td><td class="n">' + esc(fmtMs(r.d.length ? Math.max(...r.d) : null)) + '</td></tr>').join('')
@@ -339,23 +400,107 @@
     }
 
     function renderVillages() {
-        const g = new Map();
-        filtered({ allTypes: true }).forEach(e => {
-            const k = e.forageKey || '';
-            if (!g.has(k)) g.set(k, { k, crash: 0, error: 0, block: 0, slow: 0, offline: 0, users: new Set() });
-            const r = g.get(k), n = e.count || 1;
-            if (e.type === 'crash') r.crash += n;
-            else if (e.type === 'error' || e.type === 'resource') r.error += n;
-            else if (e.type === 'freeze' || e.type === 'stuck' || e.type === 'lag') r.block += n;
-            else if (e.type === 'slow' || e.type === 'net') r.slow += n;
-            else if (e.type === 'offline') r.offline += n;
-            if (e.user) r.users.add(e.user);
-        });
-        const rows = [...g.values()].sort((a, b) => (b.crash + b.error + b.block + b.slow) - (a.crash + a.error + a.block + a.slow));
+        const rows = computeVillages();
         el('villages').innerHTML = rows.length
             ? '<tr><th>Village</th><th class="n">Plantages</th><th class="n">Erreurs</th><th class="n">Blocages</th><th class="n">Lenteurs</th><th class="n">Coupures</th><th class="n">Utilisateurs</th></tr>' +
               rows.map(r => '<tr><td>' + esc(r.k ? villageName(r.k) : '(non connecté)') + '</td><td class="n">' + r.crash + '</td><td class="n">' + r.error + '</td><td class="n">' + r.block + '</td><td class="n">' + r.slow + '</td><td class="n">' + r.offline + '</td><td class="n">' + r.users.size + '</td></tr>').join('')
             : '<tr><td class="empty">Aucune donnée.</td></tr>';
+    }
+
+    // ── Export JSON (pour analyse / débogage) ─────────────────────────────────────────────────
+    //  Résumé prêt à lire (problèmes regroupés, pages et lectures lentes, villages) + événements
+    //  bruts, selon les filtres affichés. Options : anonymiser (sans noms ni appareils complets),
+    //  inclure ou non les événements bruts (le fichier peut être lourd sur 30 jours).
+    const iso = (ts) => (ts ? new Date(ts).toISOString() : null);
+    function buildExport({ anonymize, withEvents }) {
+        const anon = new Map();
+        const who = (u) => {
+            if (!u) return null;
+            if (!anonymize) return u;
+            if (!anon.has(u)) anon.set(u, 'utilisateur_' + (anon.size + 1));
+            return anon.get(u);
+        };
+        const device = (e) => (anonymize ? shortUa(e.ua) : (e.ua || null));
+        const event = (e) => {
+            const o = { quand: iso(e.ts), app: e.app, type: e.type, message: e.msg, page: e.page || null, nombre: e.count || 1 };
+            if (e.dur != null) o.duree_ms = e.dur;
+            if (e.path) o.chemin = e.path;
+            if (e.forageKey) o.village = villageName(e.forageKey);
+            if (e.role) o.role = e.role;
+            if (e.user) o.utilisateur = who(e.user);
+            if (e.ver) o.version = e.ver;
+            if (e.net) o.reseau = e.net;
+            if (e.online === false) o.hors_ligne = true;
+            const d = device(e); if (d) o.appareil = d;
+            if (e.stack) o.trace = e.stack;
+            return o;
+        };
+        const types = Object.fromEntries(Object.entries(TYPES).map(([k, v]) => [k, v.label]));
+        const issues = computeIssues();
+        const out = {
+            format: 'asufor-suivi-technique/1',
+            genere_le: new Date().toISOString(),
+            filtres: {
+                periode_jours: parseInt(el('f-period').value, 10),
+                application: el('f-app').value || 'toutes',
+                village: el('f-village').value ? villageName(el('f-village').value) : 'tous',
+                types: [...state.types],
+                recherche: el('f-search').value.trim() || null,
+                anonymise: !!anonymize
+            },
+            legende_types: types,
+            seuils: { lecture_lente_ms: 3000, interface_bloquee_ms: 300, interface_gelee_ms: 3000, chargement_bloque_ms: 12000 },
+            chiffres_cles: computeKpis(),
+            problemes: issues.map(g => ({
+                type: g.type, app: g.app, message: g.msg, nombre: g.count,
+                premiere_fois: iso(g.first), derniere_fois: iso(g.last),
+                pire_duree_ms: g.maxDur, pages: [...g.pages], villages: [...g.villages].map(villageName),
+                utilisateurs: g.users.size, versions: [...g.vers], trace: g.stack || null,
+                exemples: g.items.slice(0, 5).map(event)
+            })),
+            pages_lentes: computePages().map(r => ({
+                app: r.app, page: r.page, ouvertures: r.d.length, mediane_ms: r.med, p90_ms: r.p90, pire_ms: r.max, reseaux: r.slowNets
+            })),
+            lectures_firebase: computeReads().map(r => ({
+                app: r.app, chemin: r.path, lentes: r.slow, echouees: r.fail,
+                mediane_ms: quantile(r.d, 0.5), pire_ms: r.d.length ? Math.max(...r.d) : null, erreurs: [...r.errors]
+            })),
+            villages: computeVillages().map(r => ({
+                village: r.k ? villageName(r.k) : '(non connecté)', plantages: r.crash, erreurs: r.error,
+                blocages: r.block, lenteurs: r.slow, coupures: r.offline, utilisateurs: r.users.size
+            }))
+        };
+        if (withEvents) out.evenements = filtered({ allTypes: true }).map(event);
+        return out;
+    }
+
+    function exportName() {
+        const a = el('f-app').value ? '-' + el('f-app').value : '';
+        return 'suivi-asufor' + a + '-' + dayKey(new Date()) + '.json';
+    }
+
+    async function doExport(mode) {
+        if (!state.events.length) { alert('Aucun événement chargé sur cette période.'); return; }
+        const anonymize = el('x-anon').checked, withEvents = el('x-events').checked;
+        const text = JSON.stringify(buildExport({ anonymize, withEvents }), null, 2);
+        const kb = Math.round(text.length / 1024);
+        if (mode === 'copy') {
+            try { await navigator.clipboard.writeText(text); el('x-status').textContent = 'JSON copié (' + kb + ' Ko) : collez-le dans la conversation.'; }
+            catch (_) { el('x-status').textContent = 'Copie impossible sur cet appareil : utilisez « Télécharger ».'; }
+            return;
+        }
+        const blob = new Blob([text], { type: 'application/json' });
+        const file = typeof File === 'function' ? new File([blob], exportName(), { type: 'application/json' }) : null;
+        if (mode === 'share' && file && navigator.canShare && navigator.canShare({ files: [file] })) {
+            try { await navigator.share({ files: [file], title: 'Suivi technique ASUFOR' }); el('x-status').textContent = 'Fichier partagé (' + kb + ' Ko).'; return; }
+            catch (e) { if (e && e.name === 'AbortError') return; }
+        }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = exportName();
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        el('x-status').textContent = 'Fichier ' + exportName() + ' téléchargé (' + kb + ' Ko).';
     }
 
     // ── Interactions ──────────────────────────────────────────────────────────────────────────
@@ -373,6 +518,10 @@
     el('f-search').addEventListener('input', render);
     el('f-period').addEventListener('change', load);
     el('btn-refresh').addEventListener('click', load);
+    el('x-download').addEventListener('click', () => doExport('download'));
+    el('btn-json').addEventListener('click', () => doExport('download'));
+    el('x-share').addEventListener('click', () => doExport('share'));
+    el('x-copy').addEventListener('click', () => doExport('copy'));
     el('btn-purge').addEventListener('click', async () => {
         if (!confirm('Supprimer définitivement les événements de plus de 30 jours ?')) return;
         const updates = {};

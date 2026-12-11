@@ -71,7 +71,28 @@ const day = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1)
             assert.match(reads, /Asufor\/\{village\}\/backup/);
             await page.selectOption('#f-app', 'admin');
             assert.equal(await page.$$eval('#issues .issue', els => els.length), 1);
+            // Export JSON : résumé + événements bruts, puis version anonymisée sans événements.
+            await page.selectOption('#f-app', '');
+            const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btn-json')]);
+            const fs = require('fs');
+            const json = JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
+            assert.match(dl.suggestedFilename(), /^suivi-asufor-\d{4}-\d{2}-\d{2}\.json$/);
+            assert.equal(json.format, 'asufor-suivi-technique/1');
+            assert.equal(json.chiffres_cles.plantages, 4);
+            assert.equal(json.problemes[0].type, 'crash'); assert.equal(json.problemes[0].nombre, 4); assert.equal(json.problemes[0].trace, 'at clients.js:10');
+            assert.equal(json.problemes[0].villages[0], 'Forage A');
+            assert.equal(json.pages_lentes[0].page, '/'); assert.equal(json.pages_lentes[0].pire_ms, 6100);
+            assert.equal(json.lectures_firebase[0].chemin, 'Asufor/{village}/backup');
+            assert.equal(json.evenements.length, 5);
+            assert.ok(json.evenements.some(e => e.utilisateur === 'Agent Un (ag1)'));
+            await page.check('#x-anon'); await page.uncheck('#x-events');
+            const [dl2] = await Promise.all([page.waitForEvent('download'), page.click('#x-download')]);
+            const anon = JSON.parse(fs.readFileSync(await dl2.path(), 'utf8'));
+            assert.equal(anon.evenements, undefined);
+            assert.ok(!JSON.stringify(anon).includes('Agent Un'), 'aucun nom en mode anonyme');
+            assert.ok(anon.problemes[0].exemples.every(e => /^utilisateur_\d+$/.test(e.utilisateur)));
             assert.deepEqual(errors, []);
+            console.log('  ✓ export JSON : résumé, événements bruts, mode anonyme');
             console.log('  ✓ écran super-admin : regroupement, pages lentes, lectures lentes, filtre application');
             await ctx.close();
         }
