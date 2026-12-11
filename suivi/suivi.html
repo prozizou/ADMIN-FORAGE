@@ -157,13 +157,19 @@
                 retour de la connexion. Les événements de plus de 30 jours peuvent être supprimés ici.
             </p>
             <button class="btn danger" id="btn-purge" type="button">🗑️ Supprimer les événements de plus de 30 jours</button>
+            <p class="hint" style="margin-top:14px">
+                <b>Repartir de zéro</b> (après une correction, pour mesurer son effet) : supprime TOUS les événements
+                des deux applications. Les événements antérieurs qu'un téléphone resté hors ligne enverrait plus tard
+                sont ignorés ; seuls les nouveaux logs apparaissent.
+            </p>
+            <button class="btn danger" id="btn-reset" type="button">♻️ Réinitialiser tout le suivi</button>
         </div>
     </div>
 </div>
 
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-    import { getDatabase, ref, get, update, query, orderByKey, limitToLast } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+    import { getDatabase, ref, get, set, push, update, query, orderByKey, limitToLast } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
     import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
     const session = window.checkAccess(['président']);
@@ -190,9 +196,13 @@
     };
     const APPS = { admin: 'Admin', relevage: 'Relevage' };
     const PER_DAY_LIMIT = 3000;
+    // Repère de réinitialisation : tout événement antérieur (ex. envoyé en retard par un téléphone
+    // resté hors ligne) est ignoré, pour ne jamais mélanger d'anciens logs aux nouveaux.
+    const RESET_MSG = 'Suivi technique réinitialisé';
+    const isResetMarker = (e) => e && e.type === 'log' && e.msg === RESET_MSG;
 
     const el = (id) => document.getElementById(id);
-    const state = { events: [], villages: {}, types: new Set(Object.keys(TYPES).filter(t => t !== 'perf')) };
+    const state = { events: [], resetAt: null, villages: {}, types: new Set(Object.keys(TYPES).filter(t => t !== 'perf')) };
 
     const pad = (n) => (n < 10 ? '0' : '') + n;
     const dayKey = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
@@ -227,10 +237,13 @@
                 const v = (s && s.val && s.val()) || {};
                 Object.keys(v).forEach(id => { const e = v[id]; if (e && e.type) events.push(Object.assign({ id }, e)); });
             });
-            state.events = events.sort((a, b) => b.ts - a.ts);
+            const resets = events.filter(isResetMarker).map(e => e.ts);
+            state.resetAt = resets.length ? Math.max(...resets) : null;
+            state.events = events.filter(e => !isResetMarker(e) && (!state.resetAt || e.ts >= state.resetAt)).sort((a, b) => b.ts - a.ts);
             el('status').textContent = denied
                 ? 'Lecture refusée : publier les règles Firebase « monitoring ».'
-                : events.length + ' événement(s) · ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+                : state.events.length + ' événement(s)' + (state.resetAt ? ' depuis la réinitialisation du ' + fmtDate(state.resetAt) : '') +
+                  ' · ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
             fillVillages();
             render();
         } catch (e) {
@@ -446,7 +459,8 @@
                 village: el('f-village').value ? villageName(el('f-village').value) : 'tous',
                 types: [...state.types],
                 recherche: el('f-search').value.trim() || null,
-                anonymise: !!anonymize
+                anonymise: !!anonymize,
+                reinitialise_le: iso(state.resetAt)
             },
             legende_types: types,
             seuils: { lecture_lente_ms: 3000, interface_bloquee_ms: 300, interface_gelee_ms: 3000, chargement_bloque_ms: 12000 },
@@ -532,6 +546,29 @@
         } catch (e) {
             console.error('Suivi technique : purge échouée', e);
             alert('Suppression impossible : ' + (e && e.message ? e.message : e));
+        }
+    });
+
+    el('btn-reset').addEventListener('click', async () => {
+        if (!confirm('Réinitialiser TOUT le suivi technique ?\n\nTous les événements (Admin et Relevage, toutes périodes) seront supprimés définitivement. Pensez à exporter le JSON avant si besoin.')) return;
+        if (!confirm('Confirmer la suppression définitive de tous les logs ?')) return;
+        const btn = el('btn-reset');
+        btn.disabled = true;
+        try {
+            const now = Date.now();
+            await set(ref(db, 'monitoring/events'), null);
+            await push(ref(db, 'monitoring/events/' + dayKey(new Date(now))), {
+                app: 'admin', type: 'log', msg: RESET_MSG, ts: now, page: '/suivi/suivi.html', count: 1, role: 'superadmin'
+            });
+            // File d'attente locale de cet appareil : ses anciens événements ne repartent pas.
+            try { localStorage.removeItem('asufor_mon_queue'); } catch (_) {}
+            await load();
+            alert('Suivi réinitialisé : seuls les nouveaux événements apparaîtront.');
+        } catch (e) {
+            console.error('Suivi technique : réinitialisation échouée', e);
+            alert('Réinitialisation impossible : ' + (e && e.message ? e.message : e));
+        } finally {
+            btn.disabled = false;
         }
     });
 
