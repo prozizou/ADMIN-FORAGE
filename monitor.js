@@ -105,6 +105,19 @@
         try { return JSON.stringify(e); } catch (_) { return String(e); }
     }
 
+    // Identifiant fixe de l'événement, au format des clés push Firebase (tri chronologique).
+    // Attribué dès l'enregistrement et gardé dans la file locale : si deux pages envoient le même
+    // événement (changement de page pendant un envoi), la règle « !data.exists() » refuse le second.
+    var PUSH_CHARS = '-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz';
+    function eventId(ts) {
+        var id = '', t = Math.floor(ts) || now(), i;
+        for (i = 0; i < 8; i++) { id = PUSH_CHARS.charAt(t % 64) + id; t = Math.floor(t / 64); }
+        var rnd = null;
+        try { if (root.crypto && root.crypto.getRandomValues) rnd = root.crypto.getRandomValues(new Uint8Array(12)); } catch (_) {}
+        for (i = 0; i < 12; i++) id += PUSH_CHARS.charAt((rnd ? rnd[i] : Math.floor(Math.random() * 256)) % 64);
+        return id;
+    }
+
     // ── Enregistrement ──────────────────────────────────────────────────────────────────────────
     function record(type, msg, extra) {
         try {
@@ -143,6 +156,7 @@
             try { if (root.navigator) ev.ua = trunc(root.navigator.userAgent, 200); } catch (_) {}
             try { var cn = root.navigator && root.navigator.connection; if (cn && cn.effectiveType) ev.net = trunc(cn.effectiveType, 20); } catch (_) {}
             ev._k = key;
+            ev._id = eventId(ev.ts);
             seen[key] = { lastSent: 0, dups: 0, maxDur: 0, pending: ev };
             queue.push(ev);
             persist();
@@ -159,6 +173,7 @@
         ev.count = Math.min(10000, s.dups);
         if (s.maxDur) ev.dur = s.maxDur; else delete ev.dur;
         ev._k = key;
+        ev._id = eventId(ev.ts);
         s.dups = 0; s.maxDur = 0; s.pending = ev;
         queue.push(ev);
         persist();
@@ -174,7 +189,7 @@
 
     function restore() {
         var q = parse(lsGet(LS_QUEUE), []);
-        if (Array.isArray(q)) q.forEach(function (e) { if (e && e.type && e.ts) queue.push(e); });
+        if (Array.isArray(q)) q.forEach(function (e) { if (e && e.type && e.ts) { if (!e._id) e._id = eventId(e.ts); queue.push(e); } });
     }
 
     function schedule(ms) {
@@ -183,7 +198,7 @@
     }
 
     // ── Écriture Firebase ──────────────────────────────────────────────────────────────────────
-    var modular = null; // Promise<{ app, auth, db, ref, push }> (SDK modulaire de la page)
+    var modular = null; // Promise<{ auth, db, ref, set }> (SDK modulaire de la page)
     function modularBase() {
         try {
             var entries = (root.performance && root.performance.getEntriesByType && root.performance.getEntriesByType('resource')) || [];
@@ -217,24 +232,24 @@
                 if (!m) { modular = null; return null; }
                 var apps = m[0].getApps ? m[0].getApps() : [];
                 if (!apps.length) { modular = null; return null; }
-                return { auth: m[1].getAuth(apps[0]), db: m[2].getDatabase(apps[0]), ref: m[2].ref, push: m[2].push };
+                return { auth: m[1].getAuth(apps[0]), db: m[2].getDatabase(apps[0]), ref: m[2].ref, set: m[2].set };
             }, function () { modular = null; return null; });
         return modular;
     }
 
-    // Renvoie une fonction write(path, data) → Promise, ou null si Firebase / l'utilisateur ne sont pas prêts.
+    // Renvoie une fonction write(chemin complet de l'événement, data) → Promise (écriture « set »), ou null si Firebase / l'utilisateur ne sont pas prêts.
     function getWriter() {
         if (typeof OPT.writer === 'function') return Promise.resolve(OPT.writer);
         try {
             var fb = root.firebase;
             if (fb && fb.apps && fb.apps.length && fb.auth && fb.database) {
                 if (!fb.auth().currentUser) return Promise.resolve(null);
-                return Promise.resolve(function (path, data) { return fb.database().ref(path).push(data); });
+                return Promise.resolve(function (path, data) { return fb.database().ref(path).set(data); });
             }
         } catch (_) {}
         return loadModular().then(function (m) {
             if (!m || !m.auth.currentUser) return null;
-            return function (path, data) { return m.push(m.ref(m.db, path), data); };
+            return function (path, data) { return m.set(m.ref(m.db, path), data); };
         });
     }
 
@@ -258,8 +273,9 @@
                 if (budget.n >= CFG.maxPerDay) return null; // quota du jour atteint : on abandonne
                 budget.n++;
                 var data = {};
-                for (var k in ev) if (k !== '_k' && ev[k] !== undefined && ev[k] !== null) data[k] = ev[k];
-                return Promise.resolve().then(function () { return write('monitoring/events/' + dayKey(ev.ts), data); })
+                for (var k in ev) if (k !== '_k' && k !== '_id' && ev[k] !== undefined && ev[k] !== null) data[k] = ev[k];
+                if (!ev._id) ev._id = eventId(ev.ts);
+                return Promise.resolve().then(function () { return write('monitoring/events/' + dayKey(ev.ts) + '/' + ev._id, data); })
                     .then(function () {
                         var s = ev._k && seen[ev._k];
                         if (s) { s.lastSent = now(); s.last = data; if (s.pending === ev) s.pending = null; }
