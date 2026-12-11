@@ -60,6 +60,24 @@ const day = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1)
             console.log('  ✓ doublons : un événement renvoyé par la page suivante garde le même identifiant');
             await ctx.close();
         }
+        {   // Taille de la comptabilité : un seul journal par page, avec chaque nœud
+            const { page, ctx } = await newPage(browser, 'président', migratedSeed());
+            await ctx.addInitScript(() => {
+                window.__monWrites = [];
+                window.__ASUFOR_MONITOR = { flushMs: 200, writer: (path, data) => { window.__monWrites.push({ path, data }); return Promise.resolve(); } };
+            });
+            await page.goto(base + '/statistiques/stats.html');
+            await page.waitForFunction(() => window.__monWrites.some(w => /^Taille comptabilité/.test(w.data.msg)), null, { timeout: 10000 });
+            await page.waitForTimeout(500);
+            const sizes = (await page.evaluate(() => window.__monWrites)).filter(w => /^Taille comptabilité/.test(w.data.msg));
+            assert.equal(sizes.length, 1, 'un seul journal de taille par page');
+            const m = sizes[0].data.msg;
+            for (const n of ['factures', 'paiements', 'affectations', 'ajustements', 'soldes', 'migration']) assert.match(m, new RegExp(n + ' \\d[\\d\\s\u202f\u00a0]* Ko \\('), n + ' : ' + m);
+            assert.equal(sizes[0].data.type, 'log'); assert.equal(sizes[0].data.path, 'compta'); assert.ok(sizes[0].data.dur >= 0);
+            assert.ok(m.length <= 500);
+            console.log('  ✓ taille de la comptabilité : un journal par page, poids et délai par nœud (' + m.slice(0, 60) + '…)');
+            await ctx.close();
+        }
         {   // Écran super-admin
             const t = migratedSeed();
             const now = Date.now();
