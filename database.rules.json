@@ -74,6 +74,43 @@
       }
     },
 
+    // ============ SUIVI TECHNIQUE (monitor.js, ADMIN-FORAGE + ASUFOR-RELEVAGE) ============
+    //  monitoring/events/{AAAA-MM-JJ}/{id} : plantages, erreurs, blocages, lenteurs, coupures…
+    //  • Lecture : super-admin uniquement (écran « Suivi technique »).
+    //  • Écriture : tout compte connecté (président, secrétaire, trésorier, agent par Custom
+    //    Token) peut AJOUTER un événement, jamais en modifier ni en supprimer un.
+    //  • Purge (suppression des anciens jours) : super-admin.
+    "monitoring": {
+      ".read": "auth != null && auth.token.email == 'prozizou298@gmail.com'",
+      "events": {
+        ".write": "auth != null && auth.token.email == 'prozizou298@gmail.com'",
+        "$day": {
+          ".validate": "$day.matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)",
+          "$eid": {
+            ".write": "auth != null && !data.exists() && newData.exists()",
+            ".validate": "newData.hasChildren(['app', 'type', 'msg', 'ts'])",
+            "app":       { ".validate": "newData.isString() && (newData.val() == 'admin' || newData.val() == 'relevage')" },
+            "type":      { ".validate": "newData.isString() && newData.val().matches(/^(crash|error|resource|lag|freeze|slow|net|stuck|offline|perf|log)$/)" },
+            "msg":       { ".validate": "newData.isString() && newData.val().length <= 500" },
+            "ts":        { ".validate": "newData.isNumber() && newData.val() <= now + 300000" },
+            "page":      { ".validate": "newData.isString() && newData.val().length <= 150" },
+            "count":     { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 10000" },
+            "online":    { ".validate": "newData.isBoolean()" },
+            "ver":       { ".validate": "newData.isString() && newData.val().length <= 20" },
+            "forageKey": { ".validate": "newData.isString() && newData.val().length <= 80" },
+            "role":      { ".validate": "newData.isString() && newData.val().length <= 30" },
+            "user":      { ".validate": "newData.isString() && newData.val().length <= 80" },
+            "dur":       { ".validate": "newData.isNumber() && newData.val() >= 0" },
+            "path":      { ".validate": "newData.isString() && newData.val().length <= 200" },
+            "stack":     { ".validate": "newData.isString() && newData.val().length <= 2000" },
+            "ua":        { ".validate": "newData.isString() && newData.val().length <= 200" },
+            "net":       { ".validate": "newData.isString() && newData.val().length <= 20" },
+            "$other":    { ".validate": false }
+          }
+        }
+      }
+    },
+
     // ============ ASUFOR (données namespacées par village, forageKey = Asufor_<village>) ============
     "Asufor": {
       // Lecture du noeud entier (listing) : super-admin uniquement — nécessaire pour
