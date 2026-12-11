@@ -77,7 +77,7 @@
 
     // ── Écoute continue du grand livre : états loading / ready / degraded / error, avec reprise automatique ──
     var NODES = ['factures', 'paiements', 'affectations', 'ajustements', 'soldes', 'migration'];
-    var live = { S: null, got: {}, failed: {}, attempts: {}, timers: {}, unsubs: {}, hydrate: null, on: false };
+    var live = { S: null, got: {}, failed: {}, attempts: {}, timers: {}, unsubs: {}, hydrate: null, on: false, start: 0, firstAt: {}, sized: false };
     var lastInfo = { status: 'loading', failed: [] };
 
     function nodePath(n) { return n === 'migration' ? paths.migration + '/v1' : paths[n]; }
@@ -90,13 +90,14 @@
         state = C.readOnlyState(live.S);
         // ready reste vrai une fois le grand livre reçu en entier : une panne ultérieure d'un nœud donne « degraded »
         // (les données affichées restent valables ; toute écriture relit l'état frais).
-        if (NODES.every(function (n) { return live.got[n]; })) ready = true;
+        if (NODES.every(function (n) { return live.got[n]; })) { ready = true; scheduleSizeReport(); }
         lastInfo = computeInfo();
         listeners.forEach(function (f) { try { f(state, migration, ready, lastInfo); } catch (e) { console.error(e); } });
     }
     function setNode(n, snap) {
         if (n === 'migration') migration = snap.exists() ? snap.val() : null;
         else live.S[n] = snap.val() || {};
+        if (!live.firstAt[n]) live.firstAt[n] = Date.now();
         live.got[n] = true; live.failed[n] = false; live.attempts[n] = 0;
     }
     function scheduleRetry(n) {
@@ -138,6 +139,34 @@
             }, function () { live.failed[n] = true; fire(); });
         });
     }
+    /**
+     * Suivi technique : taille réelle de la comptabilité reçue (une fois par page, à la première réception
+     * complète). Pour chaque nœud : poids approximatif (JSON), nombre d'éléments et délai de réception.
+     * Mesuré 2 s après la réception pour ne pas gêner l'affichage.
+     */
+    function scheduleSizeReport() {
+        if (live.sized || !root.AsuforMonitor) return;
+        live.sized = true;
+        setTimeout(function () {
+            try {
+                var fmtKo = function (b) { return Math.max(1, Math.round(b / 1024)).toLocaleString('fr-FR') + ' Ko'; };
+                var fmtS = function (ms) { return (ms / 1000).toFixed(1).replace('.', ',') + ' s'; };
+                var total = 0, parts = [];
+                NODES.forEach(function (n) {
+                    var v = n === 'migration' ? migration : (live.S && live.S[n]);
+                    var b = 0, c = 0;
+                    try { b = v ? JSON.stringify(v).length : 0; c = v && typeof v === 'object' ? Object.keys(v).length : 0; } catch (_) {}
+                    total += b;
+                    var at = live.firstAt[n] ? live.firstAt[n] - live.start : null;
+                    parts.push(n + ' ' + fmtKo(b) + ' (' + c.toLocaleString('fr-FR') + ' él.' + (at != null ? ', ' + fmtS(at) : '') + ')');
+                });
+                var last = Math.max.apply(null, NODES.map(function (n) { return live.firstAt[n] || live.start; })) - live.start;
+                root.AsuforMonitor.log('Taille comptabilité : ' + fmtKo(total) + ' — ' + parts.join(' · '),
+                    { path: 'compta' + (customerFactures ? ' (factures du client seulement)' : ''), dur: last });
+            } catch (_) { /* jamais bloquant */ }
+        }, 2000);
+    }
+
     function subscribe(cb) {
         if (cb) {
             listeners.push(cb);
@@ -145,6 +174,7 @@
         }
         if (live.on) return;
         live.on = true;
+        live.start = Date.now();
         live.S = C.emptyState();
         NODES.forEach(attach);
         var y = Sync();
