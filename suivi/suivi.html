@@ -224,8 +224,15 @@
     const normPath = (p) => String(p || '').replace(/Asufor\/[^/]+/, 'Asufor/{village}').replace(/\/(-[A-Za-z0-9_-]{15,}|[0-9]{4}-[0-9]{2}_[^/]+)/g, '/{id}');
 
     // ── Chargement ────────────────────────────────────────────────────────────────────────────
+    // Dernière réinitialisation connue de cet appareil : les jours antérieurs ont été vidés,
+    // inutile de les relire (une requête de plusieurs secondes chacune en 3G).
+    const RESET_KEY = 'asufor_suivi_reset_at';
+    const knownReset = () => { try { return parseInt(localStorage.getItem(RESET_KEY), 10) || 0; } catch (_) { return 0; } };
+    const rememberReset = (ts) => { try { if (ts && ts > knownReset()) localStorage.setItem(RESET_KEY, String(ts)); } catch (_) {} };
+
     async function load() {
-        const days = lastDays(parseInt(el('f-period').value, 10));
+        const since = knownReset() ? dayKey(new Date(knownReset())) : '';
+        const days = lastDays(parseInt(el('f-period').value, 10)).filter(d => d >= since);
         el('status').textContent = 'Chargement…';
         try {
             const snaps = await Promise.all(days.map(d =>
@@ -238,7 +245,8 @@
                 Object.keys(v).forEach(id => { const e = v[id]; if (e && e.type) events.push(Object.assign({ id }, e)); });
             });
             const resets = events.filter(isResetMarker).map(e => e.ts);
-            state.resetAt = resets.length ? Math.max(...resets) : null;
+            state.resetAt = resets.length ? Math.max(...resets) : (knownReset() || null);
+            rememberReset(state.resetAt);
             state.events = events.filter(e => !isResetMarker(e) && (!state.resetAt || e.ts >= state.resetAt)).sort((a, b) => b.ts - a.ts);
             el('status').textContent = denied
                 ? 'Lecture refusée : publier les règles Firebase « monitoring ».'
@@ -562,6 +570,7 @@
             });
             // File d'attente locale de cet appareil : ses anciens événements ne repartent pas.
             try { localStorage.removeItem('asufor_mon_queue'); } catch (_) {}
+            rememberReset(now);
             await load();
             alert('Suivi réinitialisé : seuls les nouveaux événements apparaîtront.');
         } catch (e) {
