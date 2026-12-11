@@ -55,10 +55,44 @@
     function str(x) { return x === null || x === undefined ? '' : String(x); }
     function t(iso) { var v = Date.parse(iso); return isNaN(v) ? 0 : v; }
 
+    // ─────────────────────────────────────────────────────────────
+    // Index de lecture (performances)
+    // ─────────────────────────────────────────────────────────────
+    //  Sans index, le compte d'UN client parcourt TOUTES les factures, paiements, affectations et
+    //  ajustements du village (et, pour chacune de ses factures, encore tous les ajustements et
+    //  affectations) : sur une liste de clients le travail croît au carré (Impression : 23 s de gel
+    //  mesurés sur Android 10). L'index range ces données UNE fois par client et par facture.
+    //  ⚠️ Réservé aux états figés (readOnlyState : état affiché, jamais modifié en place). Les
+    //  opérations (Tx) modifient leur copie de travail au fil de l'eau : elles n'ont jamais d'index
+    //  et gardent le calcul direct. Les listes conservent l'ordre exact du calcul direct.
+    var RO = '__asuforComptaReadOnly';
+    function readOnlyState(S) {
+        S = normState(S);
+        if (!S[RO]) Object.defineProperty(S, RO, { value: { idx: null }, enumerable: false });
+        return S;
+    }
+    function pushTo(map, k, v) { (map[k] || (map[k] = [])).push(v); }
+    function indexOf(S) {
+        var ro = S && S[RO];
+        if (!ro) return null;
+        if (ro.idx) return ro.idx;
+        var idx = { facturesByCid: {}, paiementsByCid: {}, ajustementsByCid: {}, ajustementsByFid: {}, affByFid: {} };
+        vals(S.factures).forEach(function (f) { pushTo(idx.facturesByCid, f.compteur_id, f); });
+        vals(S.paiements).forEach(function (p) { pushTo(idx.paiementsByCid, p.compteur_id, p); });
+        vals(S.ajustements).forEach(function (j) { pushTo(idx.ajustementsByCid, j.compteur_id, j); pushTo(idx.ajustementsByFid, j.facture_id, j); });
+        Object.keys(S.affectations).forEach(function (pid) {
+            var m = S.affectations[pid] || {};
+            Object.keys(m).forEach(function (fid) { pushTo(idx.affByFid, fid, pid); });
+        });
+        ro.idx = idx;
+        return idx;
+    }
+
     function emptyState() { return { factures: {}, paiements: {}, affectations: {}, ajustements: {}, soldes: {} }; }
 
     /** Normalise l'état lu depuis Firebase (nœuds absents → {}). */
     function normState(S) {
+        if (S && S[RO]) return S;   // état d'affichage en lecture seule : conservé tel quel (avec son index)
         S = S || {};
         return {
             factures: S.factures || {}, paiements: S.paiements || {}, affectations: S.affectations || {},
@@ -146,7 +180,8 @@
     /** Affectations valides d'une facture : [{paiement_id, montant, date}] (option asOf). */
     function facturePayments(S, fid, asOf) {
         var out = [];
-        Object.keys(S.affectations).forEach(function (pid) {
+        var idx = indexOf(S);
+        (idx ? (idx.affByFid[fid] || []) : Object.keys(S.affectations)).forEach(function (pid) {
             var a = S.affectations[pid] && S.affectations[pid][fid];
             var p = S.paiements[pid];
             if (!a || a.statut === 'annulee' || !isValidPayment(p)) return;
@@ -158,7 +193,8 @@
 
     /** Montant net, payé, reste et statut d'une facture, recalculés depuis le grand livre. */
     function factureState(S, f, asOf) {
-        var adjs = vals(S.ajustements).filter(function (j) {
+        var idx = indexOf(S);
+        var adjs = (idx ? (idx.ajustementsByFid[f.facture_id] || []) : vals(S.ajustements)).filter(function (j) {
             return j.facture_id === f.facture_id && isValidAdjustment(j) && (!asOf || t(j.date_validation) <= asOf);
         });
         var annulee = adjs.some(function (j) { return j.type === 'annulation'; });
@@ -221,11 +257,12 @@
     function computeAccount(S, cid, opts) {
         S = normState(S);
         var asOf = opts && opts.asOf;
-        var factures = vals(S.factures)
+        var idx = indexOf(S);
+        var factures = (idx ? (idx.facturesByCid[cid] || []) : vals(S.factures))
             .filter(function (f) { return f.compteur_id === cid && (!asOf || t(f.date_creation) <= asOf || (opts.cycleMax && f.cycle <= opts.cycleMax)); })
             .map(function (f) { return Object.assign({}, f, factureState(S, f, asOf)); })
             .sort(sortFactures);
-        var paiements = vals(S.paiements)
+        var paiements = (idx ? (idx.paiementsByCid[cid] || []) : vals(S.paiements))
             .filter(function (p) { return p.compteur_id === cid && (!asOf || t(p.date_paiement) <= asOf); })
             .map(function (p) {
                 var aff = isValidPayment(p) ? paymentAllocated(S, p.paiement_id, asOf) : 0;
@@ -233,7 +270,7 @@
                 return Object.assign({}, p, { affecte: aff + reserved, affecte_factures: aff, affecte_releve: reserved, disponible: isValidPayment(p) ? Math.max(0, r0(p.montant) - aff - reserved) : 0 });
             })
             .sort(sortPaiements);
-        var ajustements = vals(S.ajustements).filter(function (j) { return j.compteur_id === cid; })
+        var ajustements = (idx ? (idx.ajustementsByCid[cid] || []) : vals(S.ajustements)).filter(function (j) { return j.compteur_id === cid; })
             .sort(function (a, b) { return t(a.created_at) - t(b.created_at); });
 
         var totalFacture = 0, totalAjust = 0, arrieres = 0, nbImpayees = 0, plusAncienne = null;
@@ -877,6 +914,7 @@
         MODES: MODES, MODES_LABEL: MODES_LABEL, TYPES_AJUSTEMENT: TYPES_AJUSTEMENT, STATUTS_FACTURE: STATUTS_FACTURE,
         emptyState: emptyState, normState: normState, pathsFor: pathsFor, factureId: factureId,
         detectProbleme: detectProbleme, buildFacture: buildFacture,
+        readOnlyState: readOnlyState,
         factureState: factureState, computeAccount: computeAccount, planAllocations: planAllocations,
         amountDueNow: amountDueNow, accountAmountDue: accountAmountDue, validateReadingPayments: validateReadingPayments, invoiceAmountDue: invoiceAmountDue, soldeCache: soldeCache,
         buildPaymentOps: buildPaymentOps, buildInvoicePaymentOps: buildInvoicePaymentOps, buildPaymentCancelOps: buildPaymentCancelOps,

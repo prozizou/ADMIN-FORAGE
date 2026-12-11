@@ -69,7 +69,7 @@
             .then(function (snaps) {
                 var S = {};
                 names.forEach(function (n, i) { S[n] = snaps[i].exists() ? snaps[i].val() : {}; });
-                state = C.normState(S);
+                state = C.readOnlyState(S);
                 migration = snaps[names.length].exists() ? snaps[names.length].val() : null;
                 return state;
             });
@@ -87,7 +87,7 @@
         return { status: st, failed: failed };
     }
     function fire() {
-        state = C.normState(live.S);
+        state = C.readOnlyState(live.S);
         // ready reste vrai une fois le grand livre reçu en entier : une panne ultérieure d'un nœud donne « degraded »
         // (les données affichées restent valables ; toute écriture relit l'état frais).
         if (NODES.every(function (n) { return live.got[n]; })) ready = true;
