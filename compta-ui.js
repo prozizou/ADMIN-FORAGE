@@ -12,6 +12,10 @@
  *   ComptaUI.init({ db, ref, get, update, push, onValue, P, session, getUid, basePath, customerFactures })
  *   customerFactures (facultatif) : read() et watch(onSnapshot, onError, onPending),
  *   pour lire et écouter les seuls documents de facture du client consulté.
+ *   customer (facultatif) : { id, query, orderByChild, equalTo } — relevé d'UN client : seuls ses
+ *   paiements, ajustements, affectations et son solde sont lus (index compteur_id des règles).
+ *   Contrôle à la réception : le calcul doit retrouver soldes/{id} et les montants enregistrés sur ses
+ *   factures ; sinon (données incohérentes, index absent), repli automatique sur le grand livre complet.
  */
 (function (root) {
     'use strict';
@@ -19,6 +23,8 @@
     var fb = null;               // { db, ref, get, update, push, onValue }
     var paths = null;
     var customerFactures = null;
+    var customer = null;         // { id, query, orderByChild, equalTo } : lecture limitée au client
+    var customerFull = false;    // repli : grand livre complet (contrôle échoué ou requête refusée)
     var keepSubscriptionsOnResume = false;
     var ctx = { session: {}, getUid: function () { return null; } };
     var state = null;            // état comptable normalisé (dernier chargé)
@@ -51,6 +57,8 @@
         ctx.getUid = o.getUid || ctx.getUid;
         paths = C.pathsFor(o.basePath || String(o.P.compteurs).replace(/\/compteurs$/, ''));
         customerFactures = o.customerFactures || null;
+        customer = o.customer && o.customer.id && o.customer.query && o.customer.orderByChild && o.customer.equalTo ? o.customer : null;
+        customerFull = false;
         keepSubscriptionsOnResume = !!o.keepSubscriptionsOnResume;
         ensureStyle();
         return paths;
@@ -60,24 +68,91 @@
     /** get() protégé (délai maximal + nouvelles tentatives) quand sync.js est chargé. */
     function sget(r) { var y = Sync(); return y ? y.safeGet(fb.get, r) : fb.get(r); }
 
-    function readNode(n) { return n === 'factures' && customerFactures ? customerFactures.read() : sget(fb.ref(fb.db, nodePath(n))); }
+    // ── Lecture limitée à un client (relevé) ──
+    function scoped() { return !!customer && !customerFull; }
+    function snapOf(v) { return { exists: function () { return !!v && Object.keys(v).length > 0; }, val: function () { return v; } }; }
+    /** Requête serveur : les seuls enregistrements de ce client (index compteur_id). */
+    function customerQuery(n) { return customer.query(fb.ref(fb.db, paths[n]), customer.orderByChild('compteur_id'), customer.equalTo(customer.id)); }
+    function soldeRef() { return fb.ref(fb.db, paths.soldes + '/' + customer.id); }
+    function wrapSolde(snap) { var v = snap && snap.val(), o = {}; if (v != null) o[customer.id] = v; return snapOf(o); }
+    function affRef(pid) { return fb.ref(fb.db, paths.affectations + '/' + pid); }
+    /** Affectations des seuls paiements donnés (une petite lecture par paiement, 4 à la fois). */
+    function readAffectations(pays, getFn) {
+        var pids = Object.keys(pays || {}), out = {}, next = 0;
+        function worker() {
+            if (next >= pids.length) return Promise.resolve();
+            var pid = pids[next++];
+            return getFn(affRef(pid)).then(function (snap) { var v = snap.val(); if (v != null) out[pid] = v; return worker(); });
+        }
+        var workers = [];
+        for (var i = 0; i < Math.min(4, pids.length); i++) workers.push(worker());
+        return Promise.all(workers).then(function () { return snapOf(out); });
+    }
+    function readScoped(n, getFn, pays) {
+        if (n === 'paiements' || n === 'ajustements') return getFn(customerQuery(n));
+        if (n === 'soldes') return getFn(soldeRef()).then(wrapSolde);
+        if (n === 'affectations') return (pays ? Promise.resolve(pays) : readScoped('paiements', getFn).then(function (s) { return s.val() || {}; }))
+            .then(function (p) { return readAffectations(p, getFn); });
+        return getFn(fb.ref(fb.db, nodePath(n)));
+    }
+    function readNode(n) {
+        if (n === 'factures' && customerFactures) return customerFactures.read();
+        return scoped() ? readScoped(n, sget) : sget(fb.ref(fb.db, nodePath(n)));
+    }
+    function logScope(msg, path) { try { if (root.AsuforMonitor) root.AsuforMonitor.log(msg, { path: path || '' }); } catch (_) {} }
+    /**
+     * Contrôle de la lecture limitée : le calcul du client doit retrouver son solde enregistré et les montants
+     * enregistrés sur chacune de ses factures. Un écart signale une affectation ou une correction rattachée à
+     * un autre client (donnée incohérente) : seule la lecture complète donne alors le même résultat qu'avant.
+     * @returns {string|null} raison de l'écart
+     */
+    function scopeMismatch(S) {
+        try {
+            var cid = customer.id, acc = C.computeAccount(S, cid), c = C.soldeCache(acc), s = (S.soldes || {})[cid] || {};
+            var r0 = function (v) { return Math.round(Number(v) || 0); };
+            var bad = ['solde', 'arrieres', 'avance', 'total_facture', 'total_paye'].filter(function (k) { return r0(s[k]) !== r0(c[k]); });
+            if (bad.length) return 'solde (' + bad.join(', ') + ')';
+            for (var i = 0; i < acc.factures.length; i++) {
+                var f = acc.factures[i], raw = S.factures[f.facture_id] || {};
+                if (raw.montant_paye == null && raw.reste_a_payer == null) continue;
+                if (r0(raw.montant_paye) !== r0(f.montant_paye) || r0(raw.reste_a_payer) !== r0(f.reste_a_payer)) return 'facture ' + f.facture_id;
+            }
+            return null;
+        } catch (e) { return 'calcul impossible'; }
+    }
 
-    /** Relit l'état comptable complet (et la migration) depuis Firebase. */
-    function reload() {
+    function readAll() {
         var names = ['factures', 'paiements', 'affectations', 'ajustements', 'soldes'];
-        return Promise.all(names.map(readNode).concat([sget(fb.ref(fb.db, paths.migration + '/v1'))]))
-            .then(function (snaps) {
-                var S = {};
-                names.forEach(function (n, i) { S[n] = snaps[i].exists() ? snaps[i].val() : {}; });
-                state = C.readOnlyState(S);
-                migration = snaps[names.length].exists() ? snaps[names.length].val() : null;
-                return state;
-            });
+        var pay = readNode('paiements');
+        var reads = names.map(function (n) {
+            if (n === 'paiements') return pay;
+            if (n === 'affectations' && scoped()) return pay.then(function (s) { return readAffectations(s.val() || {}, sget); });
+            return readNode(n);
+        });
+        return Promise.all(reads.concat([sget(fb.ref(fb.db, paths.migration + '/v1'))])).then(function (snaps) {
+            var S = {};
+            names.forEach(function (n, i) { S[n] = snaps[i].exists() ? snaps[i].val() : {}; });
+            return { S: S, migration: snaps[names.length].exists() ? snaps[names.length].val() : null };
+        });
+    }
+    /** Relit l'état comptable (celui du client en lecture limitée) et la migration depuis Firebase. */
+    function reload() {
+        var wasScoped = scoped();
+        return readAll().then(function (r) {
+            // Avant une écriture, l'état frais du client est contrôlé lui aussi : un écart passe en lecture complète.
+            var why = wasScoped && scopeMismatch(C.readOnlyState(r.S));
+            if (why) { fallBackToFull(why); return readAll(); }
+            return r;
+        }).then(function (r) {
+            state = C.readOnlyState(r.S);
+            migration = r.migration;
+            return state;
+        });
     }
 
     // ── Écoute continue du grand livre : états loading / ready / degraded / error, avec reprise automatique ──
     var NODES = ['factures', 'paiements', 'affectations', 'ajustements', 'soldes', 'migration'];
-    var live = { S: null, got: {}, failed: {}, attempts: {}, timers: {}, unsubs: {}, hydrate: null, on: false, start: 0, firstAt: {}, sized: false };
+    var live = { S: null, got: {}, failed: {}, attempts: {}, timers: {}, unsubs: {}, hydrate: null, on: false, start: 0, firstAt: {}, sized: false, checked: false };
     var lastInfo = { status: 'loading', failed: [] };
 
     function nodePath(n) { return n === 'migration' ? paths.migration + '/v1' : paths[n]; }
@@ -90,7 +165,15 @@
         state = C.readOnlyState(live.S);
         // ready reste vrai une fois le grand livre reçu en entier : une panne ultérieure d'un nœud donne « degraded »
         // (les données affichées restent valables ; toute écriture relit l'état frais).
-        if (NODES.every(function (n) { return live.got[n]; })) { ready = true; scheduleSizeReport(); }
+        if (NODES.every(function (n) { return live.got[n]; })) {
+            // Lecture limitée au client : contrôlée une fois, à la première réception complète.
+            if (scoped() && !live.checked) {
+                live.checked = true;
+                var why = scopeMismatch(state);
+                if (why) { fallBackToFull(why); return; }
+            }
+            ready = true; scheduleSizeReport();
+        }
         lastInfo = computeInfo();
         listeners.forEach(function (f) { try { f(state, migration, ready, lastInfo); } catch (e) { console.error(e); } });
     }
@@ -106,6 +189,66 @@
         var wait = Math.min(30000, 1500 * Math.pow(2, k - 1)) * (root.__ASUFOR_SYNC && root.__ASUFOR_SYNC.fast ? 0.02 : 1);
         live.timers[n] = setTimeout(function () { attach(n); }, wait);
     }
+    // Affectations du client : une écoute par paiement du client, suivie au fil de ses paiements.
+    var aff = { subs: {}, vals: {}, got: {}, pids: null, on: false };
+    function stopAffectations() {
+        var old = aff;
+        aff = { subs: {}, vals: {}, got: {}, pids: null, on: false };
+        Object.keys(old.subs).forEach(function (pid) { try { old.subs[pid](); } catch (_) {} });
+    }
+    function affComplete() { return !!aff.pids && aff.pids.every(function (pid) { return aff.got[pid]; }); }
+    function emitAffectations() { setNode('affectations', snapOf(Object.assign({}, aff.vals))); }
+    function syncAffectations(onErr) {
+        if (!aff.on || !live.got.paiements) return;
+        var gen = aff, pids = Object.keys(live.S.paiements || {});
+        aff.pids = pids;
+        Object.keys(aff.subs).forEach(function (pid) {
+            if (pids.indexOf(pid) >= 0) return;
+            try { aff.subs[pid](); } catch (_) {}
+            delete aff.subs[pid]; delete aff.vals[pid]; delete aff.got[pid];
+        });
+        pids.forEach(function (pid) {
+            if (aff.subs[pid]) return;
+            aff.subs[pid] = fb.onValue(affRef(pid), function (snap) {
+                if (aff !== gen || gen.pids.indexOf(pid) < 0) return;
+                var v = snap.val();
+                if (v != null) gen.vals[pid] = v; else delete gen.vals[pid];
+                gen.got[pid] = true;
+                if (affComplete()) { emitAffectations(); fire(); }
+            }, function (err) { if (aff === gen) (onErr || gen.onErr)(err); });
+        });
+    }
+    function attachScoped(n, onSnapshot, onErr) {
+        if (n === 'paiements') return fb.onValue(customerQuery(n), function (snap) {
+            setNode(n, snap);
+            syncAffectations();
+            // Nouveau paiement : on attend ses affectations avant d'afficher (pas d'avance fantôme).
+            if (affComplete()) { emitAffectations(); fire(); } else if (!aff.on) fire();
+        }, onErr);
+        if (n === 'ajustements') return fb.onValue(customerQuery(n), onSnapshot, onErr);
+        if (n === 'soldes') return fb.onValue(soldeRef(), function (snap) { onSnapshot(wrapSolde(snap)); }, onErr);
+        if (n === 'affectations') {
+            stopAffectations();
+            var gen = aff;
+            gen.on = true; gen.onErr = onErr;
+            syncAffectations();
+            if (affComplete()) { emitAffectations(); fire(); }
+            return function () { if (aff === gen) stopAffectations(); };
+        }
+        return fb.onValue(fb.ref(fb.db, nodePath(n)), onSnapshot, onErr);
+    }
+    /** Écart constaté en lecture limitée : on repasse au grand livre complet (comportement d'avant). */
+    function fallBackToFull(why) {
+        if (!customer || customerFull) return;
+        customerFull = true;
+        logScope('Relevé : écart en lecture limitée au client (' + why + '), lecture complète', 'compta (client ' + customer.id + ')');
+        stopAffectations();
+        if (!live.on) return;
+        ready = false;
+        ['paiements', 'affectations', 'ajustements', 'soldes'].forEach(function (n) { live.got[n] = false; attach(n); });
+        lastInfo = computeInfo();
+        armHydrate();
+    }
     function attach(n) {
         clearTimeout(live.timers[n]);
         var un;
@@ -115,7 +258,9 @@
         };
         try {
             var onSnapshot = function (snap) { setNode(n, snap); fire(); };
-            un = n === 'factures' && customerFactures ? customerFactures.watch(onSnapshot, onErr, function () { live.got[n] = false; ready = false; fire(); }) : fb.onValue(fb.ref(fb.db, nodePath(n)), onSnapshot, onErr);
+            if (n === 'factures' && customerFactures) un = customerFactures.watch(onSnapshot, onErr, function () { live.got[n] = false; ready = false; fire(); });
+            else if (scoped()) un = attachScoped(n, onSnapshot, onErr);
+            else un = fb.onValue(fb.ref(fb.db, nodePath(n)), onSnapshot, onErr);
         } catch (e) { onErr(e); return; }
         var y = Sync();
         if (y) y.track('compta:' + n, un); else { if (live.unsubs[n]) { try { live.unsubs[n](); } catch (_) {} } live.unsubs[n] = un; }
@@ -136,8 +281,10 @@
     }
     function readNodeForHydrate(n) {
         if (n === 'factures' && customerFactures) return customerFactures.read();
-        var y = Sync(), r = fb.ref(fb.db, nodePath(n));
-        return y ? y.safeGet(fb.get, r, hydrateOpts()) : fb.get(r);
+        var y = Sync();
+        var getFn = function (r) { return y ? y.safeGet(fb.get, r, hydrateOpts()) : fb.get(r); };
+        if (scoped()) return readScoped(n, getFn, live.got.paiements ? live.S.paiements : null);
+        return getFn(fb.ref(fb.db, nodePath(n)));
     }
     function hydrateMissing() {
         var missing = NODES.filter(function (n) { return !live.got[n]; });
@@ -174,7 +321,7 @@
                 });
                 var last = Math.max.apply(null, NODES.map(function (n) { return live.firstAt[n] || live.start; })) - live.start;
                 root.AsuforMonitor.log('Taille comptabilité : ' + fmtKo(total) + ' — ' + parts.join(' · '),
-                    { path: 'compta' + (customerFactures ? ' (factures du client seulement)' : ''), dur: last });
+                    { path: 'compta' + (scoped() ? ' (client seulement)' : customerFactures ? ' (factures du client seulement)' : ''), dur: last });
             } catch (_) { /* jamais bloquant */ }
         }, 2000);
     }

@@ -57,23 +57,28 @@ export const ref = (db, path) => ({ path: path || '' });
 export const orderByKey = () => ({ kind: 'key' });
 export const limitToLast = n => ({ kind: 'last', n });
 export const endBefore = key => ({ kind: 'before', key });
+export const orderByChild = k => ({ kind: 'child', k });
+export const equalTo = v => ({ kind: 'eq', v });
 export const query = (r, ...constraints) => ({ ...r, constraints });
+const qLabel = r => r.path + '?' + r.constraints.map(c => c.kind + ':' + (c.k != null ? c.k : c.v != null ? c.v : c.n != null ? c.n : c.key != null ? c.key : '')).join('&');
 const queried = r => {
   const value = getAt(r.path);
   if (!r.constraints || !value) return value;
   let keys = Object.keys(value).sort();
+  const child = r.constraints.find(c => c.kind === 'child'), eq = r.constraints.find(c => c.kind === 'eq');
+  if (child && eq) keys = keys.filter(k => value[k] && value[k][child.k] === eq.v);
   for (const c of r.constraints) if (c.kind === 'before') keys = keys.filter(k => k < c.key);
   for (const c of r.constraints) if (c.kind === 'last') keys = keys.slice(-c.n);
   return keys.length ? Object.fromEntries(keys.map(k => [k, value[k]])) : null;
 };
-export const get = async (r) => { window.__DB.reads.push(r.path); if (DB().hangAll || (DB().hang || []).includes(r.path)) return new Promise(() => {}); if (DB().delays[r.path]) await new Promise(res => setTimeout(res, DB().delays[r.path])); if (DB().failReads.includes(r.path)) throw Object.assign(new Error('offline'), { code: 'NETWORK' }); const n = DB().reads.filter(x => x === r.path).length; if (window.__hook) window.__hook(r.path, n, { getAt, setAt }); return snap(r.path, JSON.parse(JSON.stringify(queried(r)))); };
+export const get = async (r) => { window.__DB.reads.push(r.path); if (r.constraints) DB().queries = (DB().queries || []).concat(['get ' + qLabel(r)]); if (DB().hangAll || (DB().hang || []).includes(r.path)) return new Promise(() => {}); if (DB().delays[r.path]) await new Promise(res => setTimeout(res, DB().delays[r.path])); if (DB().failReads.includes(r.path)) throw Object.assign(new Error('offline'), { code: 'NETWORK' }); const n = DB().reads.filter(x => x === r.path).length; if (window.__hook) window.__hook(r.path, n, { getAt, setAt }); return snap(r.path, JSON.parse(JSON.stringify(queried(r)))); };
 export const update = async (r, updates) => { if (DB().denyWrites) throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' });
   DB().writes.push(JSON.parse(JSON.stringify(updates))); for (const [k, v] of Object.entries(updates)) setAt((r.path ? r.path + '/' : '') + k, v);
   notifyAll(); };
 export const set = async (r, v) => { setAt(r.path, v); notifyAll(); };
 export const push = (r, v) => { const store = rootWindow().__DB; const n = store.pushN = (store.pushN || 0) + 1; const child = { key: '-Pid' + n, path: r.path + '/-Pid' + n }; if (v === undefined) return child; setAt(child.path, v); notifyAll(); return Promise.resolve(child); };
 export const onValue = (r, cb, errCb) => {
-  DB().onValuePaths = (DB().onValuePaths || []).concat([r.path]);
+  DB().onValuePaths = (DB().onValuePaths || []).concat([r.path]); if (r.constraints) DB().queries = (DB().queries || []).concat(['on ' + qLabel(r)]);
   if (r.path === '.info/connected') { const fire = () => cb(snap(r.path, DB().connected !== false && !DB().paused)); DB().connListeners = (DB().connListeners || []).concat([fire]); setTimeout(fire, 0); return () => { DB().connListeners = DB().connListeners.filter(x => x !== fire); }; }
   const fire = () => { if (DB().failListen && DB().failListen.includes(r.path)) { if (errCb) errCb(Object.assign(new Error('listen'), { code: 'NETWORK' })); return; } if (DB().hangAll || (DB().hangListen || []).includes(r.path)) return; DB().valueDeliveries = DB().valueDeliveries || {}; DB().valueDeliveries[r.path] = (DB().valueDeliveries[r.path] || 0) + 1; cb(snap(r.path, queried(r))); };
   DB().listeners.push(fire); DB().onValueCount = (DB().onValueCount || 0) + 1; setTimeout(fire, (DB().listenDelays || {})[r.path] || 0); return () => { DB().listeners = DB().listeners.filter(x => x !== fire); }; };

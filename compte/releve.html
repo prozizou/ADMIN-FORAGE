@@ -83,7 +83,7 @@
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-import { getDatabase, goOffline, goOnline, ref, get, update, push, onValue } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+import { getDatabase, goOffline, goOnline, ref, get, update, push, onValue, query, orderByChild, equalTo } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
 import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
 // Lecture protégée (délai maximal + nouvelles tentatives, voir sync.js) : jamais de chargement infini.
@@ -404,7 +404,8 @@ async function loadClient() {
 onAuthStateChanged(auth, async (user) => {
     if (!user) { if (window.handleFirebaseSessionLoss) window.handleFirebaseSessionLoss('releve.html'); return; }
     if (!cid) { document.getElementById('client').textContent = 'Aucun client sélectionné'; document.getElementById('meta').textContent = ''; document.getElementById('balance-state').textContent = 'Revenez aux statistiques et choisissez un client.'; document.getElementById('balance').setAttribute('aria-busy', 'false'); return; }
-    UI.init({ db, ref, get, update, push, onValue, P, session, customerFactures, getUid: () => auth.currentUser && auth.currentUser.uid });
+    // v101 : seuls les paiements, ajustements, affectations et le solde de CE client sont lus (index compteur_id).
+    UI.init({ db, ref, get, update, push, onValue, P, session, customerFactures, customer: { id: cid, query, orderByChild, equalTo }, getUid: () => auth.currentUser && auth.currentUser.uid });
     if (window.AsuforSync && !window.__relSyncOn) { window.__relSyncOn = true; window.AsuforSync.init({ db, ref, onValue, goOffline, goOnline }); }
     UI.subscribe(() => render());
     await loadClient();
