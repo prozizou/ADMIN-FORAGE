@@ -2,6 +2,14 @@
 const assert = require('node:assert/strict');
 const { server, newPage, migratedSeed, FA, chromium } = require('./smoke.test.js');
 const root = 'Asufor/' + FA;
+// Archive antérieure (ou égale) au dernier cycle migré : seul cas qui a encore besoin des archives complètes.
+const oldMonth = async (page) => {
+    await page.waitForFunction(() => [...document.querySelectorAll('#monthFilter option')].some(o => o.value !== 'actuel') && window.ComptaUI.isReady());
+    return page.evaluate(() => {
+        const cutoff = (window.ComptaUI.getMigration() || {}).dernier_cycle || '';
+        return [...document.querySelectorAll('#monthFilter option')].map(o => o.value).filter(v => v !== 'actuel' && v <= cutoff).sort().pop();
+    });
+};
 
 (async () => {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -22,7 +30,8 @@ const root = 'Asufor/' + FA;
                 'les factures ne doivent pas attendre un get() complet des archives');
             for (let i = 0; i < 3; i++) await page.evaluate(() => window.AsuforSync.resync('manual', { force: true }));
             const paths = await page.evaluate(() => window.__DB.onValuePaths);
-            assert.equal(paths.filter(p => p === root + '/backup').length, 1, 'une seule écoute persistante des archives');
+            // v98 : village migré, mois en cours → aucune écoute des archives complètes.
+            assert.equal(paths.filter(p => p === root + '/backup').length, 0, 'archives complètes jamais écoutées au mois en cours');
             assert.equal(await page.evaluate(root => window.__DB.reads.filter(p => p === root + '/backup').length, root), 0);
             await page.evaluate(root => {
                 window.__DB.connected = false;
@@ -37,7 +46,7 @@ const root = 'Asufor/' + FA;
             assert.ok(!warnings.some(w => /TIMEOUT/.test(w)), warnings.join('\n'));
             assert.deepEqual(errors, []);
             assert.equal(await page.evaluate(() => window.__DB.writes.length), 0);
-            console.log('✓ get archives bloqué : chargement et reprises réussis, une seule écoute, données fraîches, aucun TIMEOUT');
+            console.log('✓ archives bloquées : chargement et reprises réussis sans les archives, liste des mois rafraîchie, aucun TIMEOUT');
             await ctx.close();
         }
 
@@ -48,14 +57,18 @@ const root = 'Asufor/' + FA;
                 window.__DB.listenDelays = { [root + '/backup']: 1500 };
             }, root);
             await page.goto(base + '/impression/impression.html');
+            // Mois en cours (village migré) : les archives lentes ne retardent rien.
+            await page.waitForSelector('.facture-item', { timeout: 1200 });
+            assert.match(await page.locator('#total-c1').innerText(), /7\D?500/);
+            // Archive antérieure à la migration : calcul historique → archives complètes attendues.
+            await page.selectOption('#monthFilter', await oldMonth(page));
             await page.waitForSelector('.invoice-pending');
             assert.equal(await page.locator('#summaryTotal').innerText(), '—');
             assert.equal(await page.locator('#master-cb').isDisabled(), true);
             assert.equal(await page.locator('.bill-cb').count(), 0);
             await page.waitForSelector('.facture-item');
             assert.equal(await page.locator('#master-cb').isEnabled(), true);
-            assert.match(await page.locator('#total-c1').innerText(), /7[\s  ]?500/);
-            console.log('✓ archives lentes : clients visibles, montants et sélection disponibles après réception complète');
+            console.log('✓ archives lentes : mois en cours immédiat ; archive ancienne : clients visibles, sélection après réception complète');
             await ctx.close();
         }
 
@@ -63,6 +76,8 @@ const root = 'Asufor/' + FA;
             const { page, ctx } = await newPage(browser, 'président', migratedSeed());
             await page.addInitScript(root => { window.__DB.failListen = [root + '/backup']; }, root);
             await page.goto(base + '/impression/impression.html');
+            await page.waitForSelector('.facture-item');
+            await page.selectOption('#monthFilter', await oldMonth(page));
             await page.waitForFunction(() => document.getElementById('print-loading-message')?.textContent.includes('archives'));
             assert.equal(await page.locator('#master-cb').isDisabled(), true);
             await page.evaluate(() => { window.__DB.failListen = []; });

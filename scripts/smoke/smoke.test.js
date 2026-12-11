@@ -442,8 +442,23 @@ async function main() {
             await connect(r.page, true);
             await r.page.evaluate(() => window.AsuforSync.resync('manual', { force: true }));
             assert.strictEqual(await r.page.evaluate((p) => window.__DB.reads.filter(x => x === p).length, 'Asufor/' + FA + '/backup'), b0);
-            assert.strictEqual(await r.page.evaluate((p) => window.__DB.onValuePaths.filter(x => x === p).length, 'Asufor/' + FA + '/backup'), 1);
+            // v98 : village migré, mois en cours → archives complètes jamais téléchargées (liste des mois en « shallow »).
+            assert.strictEqual(await r.page.evaluate((p) => window.__DB.onValuePaths.filter(x => x === p).length, 'Asufor/' + FA + '/backup'), 0);
             assert.strictEqual(await r.page.$$eval('.facture-item', e => e.length), n0);
+        });
+        await check('impression (v98) : liste des mois sans télécharger les archives ; archive antérieure à la migration → archives chargées', async () => {
+            const bk = 'Asufor/' + FA + '/backup';
+            assert.ok((await r.page.evaluate(() => window.__DB.shallowReads || [])).includes(bk), 'liste des mois en shallow');
+            const months = await r.page.$$eval('#monthFilter option', o => o.map(x => x.value).filter(v => v !== 'actuel'));
+            assert.ok(months.length > 0, 'mois archivés proposés');
+            const cutoff = await r.page.evaluate(() => (window.ComptaUI.getMigration() || {}).dernier_cycle || '');
+            const old = months.find(m => m <= cutoff);
+            assert.ok(old, 'une archive antérieure à la migration');
+            await r.page.selectOption('#monthFilter', old);
+            await r.page.waitForFunction((p) => window.__DB.onValuePaths.filter(x => x === p).length === 1, bk, { timeout: 5000 });
+            await r.page.waitForSelector('.facture-item', { timeout: 8000 });
+            await r.page.selectOption('#monthFilter', 'actuel');
+            await r.page.waitForSelector('.facture-item', { timeout: 8000 });
         });
         await r.ctx.close();
     }
