@@ -224,7 +224,7 @@ describe('Comptabilité v7 — opérations réelles (compta.js) sous les règles
         assert.strictEqual((await raw(`${CP.factures}/2026-06_c1`)).montant_paye, 5000);   // jamais 10 000
     });
 
-    it('paiement validé : ni modification, ni suppression ; annulation motivée par le président uniquement', async () => {
+    it('paiement validé : ni modification, ni suppression ; annulation motivée (trésorier : jamais sans avis au président)', async () => {
         await as('presA').ref().update((await migrate('presA')).updates);
         const r = await payOps('tresA', 3000);
         await as('tresA').ref().update(r.updates);
@@ -240,6 +240,62 @@ describe('Comptabilité v7 — opérations réelles (compta.js) sous les règles
         assert.deepStrictEqual([p.statut, p.montant], ['annule', 3000]);
         assert.strictEqual((await raw(`${CP.factures}/2026-06_c1`)).reste_a_payer, 5000);
         await assertFails(as('presA').ref(`${pp}/statut`).set('valide'));             // pas de « désannulation »
+    });
+
+    it('v104 : le trésorier annule avec avis au président ; le président maintient ou rétablit (une seule fois)', async () => {
+        await as('presA').ref().update((await migrate('presA')).updates);
+        const r = await payOps('tresA', 3000, { client: 'Client' });
+        await as('tresA').ref().update(r.updates);
+        const cancel = async (uid, pid) => Compta.buildPaymentCancelOps(await S(), { paths: CP, paiementId: pid, motif: 'Doublon', user: U(uid), now: now(), newId, signaler: true });
+        await assertFails(as('secA').ref().update((await cancel('secA', r.paiementId)).updates));
+        await assertFails(as('tresB').ref().update((await cancel('tresB', r.paiementId)).updates));
+        // Avis forgé sans annulation réelle : refusé.
+        await assertFails(as('tresA').ref(`${CP.annulations}/${r.paiementId}`).set({ paiement_id: r.paiementId, compteur_id: 'c1', montant: 3000, motif: 'x', annule_par: 'tresA', annule_le: now(), statut: 'a_verifier' }));
+        await assertSucceeds(as('tresA').ref().update((await cancel('tresA', r.paiementId)).updates));
+        const avis = await raw(`${CP.annulations}/${r.paiementId}`);
+        assert.strictEqual(avis.statut, 'a_verifier');
+        assert.strictEqual((await raw(`${CP.factures}/2026-06_c1`)).reste_a_payer, 5000);
+        const review = async (uid, decision, a) => Compta.buildCancelReviewOps(await S(), { paths: CP, paiementId: r.paiementId, avis: a || avis, decision, releve: rec(), user: U(uid), now: now(), newId });
+        // Seul le président décide.
+        await assertFails(as('tresA').ref().update((await review('tresA', 'restaure')).updates));
+        await assertFails(as('tresA').ref(`${CP.annulations}/${r.paiementId}/statut`).set('confirme'));
+        // Rétablissement falsifié (autre montant / autre encaisseur) : refusé.
+        const forged = await review('presA', 'restaure');
+        const rid = Compta.restoredPaymentId(r.paiementId);
+        const tamper = (k, v) => { const u = Object.assign({}, forged.updates); u[`${CP.paiements}/${rid}`] = Object.assign({}, u[`${CP.paiements}/${rid}`], { [k]: v }); return u; };
+        await assertFails(as('presA').ref().update(tamper('montant', 9000)));
+        await assertFails(as('presA').ref().update(tamper('encaisse_par', 'secA')));
+        await assertSucceeds(as('presA').ref().update((await review('presA', 'restaure')).updates));
+        const old = await raw(`${CP.paiements}/${r.paiementId}`), neu = await raw(`${CP.paiements}/${rid}`);
+        assert.deepStrictEqual([old.statut, neu.statut, neu.encaisse_par, neu.montant], ['annule', 'valide', 'tresA', 3000]);
+        assert.strictEqual((await raw(`${CP.factures}/2026-06_c1`)).reste_a_payer, 2000);
+        assert.strictEqual((await raw(`${CP.annulations}/${r.paiementId}`)).statut, 'restaure');
+        // Déjà traité : ni second rétablissement, ni retour en arrière.
+        await assertFails(as('presA').ref(`${CP.annulations}/${r.paiementId}/statut`).set('a_verifier'));
+        await assertFails(as('presA').ref(`${CP.paiements}/${rid}_r`).set(Object.assign({}, neu, { paiement_id: rid + '_r', restaure_de: rid })));
+        // Annulation maintenue sur un autre paiement.
+        const r2 = await payOps('tresA', 1000);
+        await as('tresA').ref().update(r2.updates);
+        await as('tresA').ref().update((await cancel('tresA', r2.paiementId)).updates);
+        const a2 = await raw(`${CP.annulations}/${r2.paiementId}`);
+        const keep = Compta.buildCancelReviewOps(await S(), { paths: CP, paiementId: r2.paiementId, avis: a2, decision: 'confirme', user: U('presA'), now: now(), newId });
+        await assertSucceeds(as('presA').ref().update(keep.updates));
+        assert.strictEqual((await raw(`${CP.annulations}/${r2.paiementId}`)).statut, 'confirme');
+        assert.strictEqual((await raw(`${CP.paiements}/${r2.paiementId}`)).statut, 'annule');
+    });
+
+    it('v104 : transfert d\'un compteur à un autre agent — président seulement', async () => {
+        const cp = `Asufor/${FA}/compteurs/c1`;
+        await env.withSecurityRulesDisabled(async (ctx) => { await ctx.database().ref(`${cp}/agent_id`).set('agent1'); });
+        const tr = (to) => ({ [`${cp}/agent_id`]: to, [`${cp}/agent_name`]: 'Nouvel agent', [`${cp}/agent_tel`]: '770000000' });
+        await assertFails(as('tresA').ref().update(tr('agent2')));
+        await assertFails(as('secA').ref().update(tr('agent2')));
+        await assertFails(as('presB').ref().update(tr('agent2')));
+        await assertSucceeds(as('secA').ref(`${cp}/name`).set('Client renommé'));       // les autres champs restent ouverts
+        await assertSucceeds(as('tresA').ref(`${cp}/agent_id`).set('agent1'));          // valeur inchangée : tolérée
+        await assertSucceeds(as('presA').ref().update(tr('agent2')));
+        assert.strictEqual(await raw(`${cp}/agent_id`), 'agent2');
+        await assertSucceeds(superDb().ref(`${cp}/agent_id`).set('agent3'));
     });
 
     it('avance : un paiement supérieur à la dette crée un crédit, utilisé à la clôture suivante', async () => {

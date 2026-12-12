@@ -131,6 +131,11 @@
             width: 100%;
         }
 
+        .review-alert { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; padding: 12px 14px; border-radius: 16px;
+            background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; font-size: .92rem; line-height: 1.35; text-decoration: none; }
+        .review-alert svg { width: 22px; height: 22px; flex: none; fill: currentColor; }
+        .review-alert span { flex: 1; min-width: 0; }
+        .review-alert b.go { flex: none; padding: 10px 14px; border-radius: 999px; background: #c2410c; color: #fff; }
         .tile {
             background: var(--glass);
             border: 1px solid var(--glass-border);
@@ -224,6 +229,9 @@
             </div>
         </header>
 
+        <!-- v104 : avis au président — paiements annulés par le trésorier, à vérifier -->
+        <a id="cancel-review-home" class="review-alert" href="../statistiques/stats.html?verifier=1" style="display:none" role="status"></a>
+
         <p class="section-label">Actions principales</p>
         <nav class="grid nav-action-group" aria-label="Menu principal">
             <a href="../agents/agent.html" id="btn-agent" class="tile nav-action">
@@ -315,6 +323,32 @@
     <script src="../admin-config.js"></script>
     <script src="../forage-context.js"></script>
     <script src="../abonnement-guard.js"></script>
+    <script>
+        // v104 : le président est avisé des paiements annulés par le trésorier (lecture seule, en direct).
+        (function () {
+            var s = null;
+            try { s = JSON.parse(localStorage.getItem('asufor_session') || 'null'); } catch (e) {}
+            if (!s || s.role !== 'président' || !s.forageKey || !window.ASUFOR_FIREBASE_CONFIG) return;
+            var SDK = 'https://www.gstatic.com/firebasejs/10.7.1/';
+            Promise.all([import(SDK + 'firebase-app.js'), import(SDK + 'firebase-auth.js'), import(SDK + 'firebase-database.js')]).then(function (m) {
+                var app = m[0].getApps().length ? m[0].getApp() : m[0].initializeApp(window.ASUFOR_FIREBASE_CONFIG);
+                var auth = m[1].getAuth(app), db = m[2].getDatabase(app), stop = null;
+                var box = document.getElementById('cancel-review-home');
+                m[1].onAuthStateChanged(auth, function (user) {
+                    if (stop) { stop(); stop = null; }
+                    if (!user || !box) return;
+                    stop = m[2].onValue(m[2].ref(db, 'Asufor/' + s.forageKey + '/annulations_paiement'), function (snap) {
+                        var v = snap.val() || {}, n = 0, total = 0;
+                        Object.keys(v).forEach(function (k) { if (v[k] && v[k].statut === 'a_verifier') { n++; total += Number(v[k].montant) || 0; } });
+                        if (!n) { box.style.display = 'none'; return; }
+                        box.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>' +
+                            '<span><b>' + n + ' paiement' + (n > 1 ? 's' : '') + ' annulé' + (n > 1 ? 's' : '') + ' par le trésorier</b> (' + total.toLocaleString('fr-FR') + ' F) : à vérifier.</span><b class="go">Vérifier</b>';
+                        box.style.display = '';
+                    }, function () { box.style.display = 'none'; });
+                });
+            }).catch(function () {});
+        })();
+    </script>
     <script>
         // ✅ CORRECTION : checkAccess() avant tout
         const session = window.checkAccess(['président', 'secrétaire', 'trésorier']);

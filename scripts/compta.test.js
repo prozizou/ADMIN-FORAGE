@@ -171,6 +171,59 @@ test('annulation d\'un paiement : contre-écriture, factures rouvertes, paiement
     assert.ok(Object.values(getAt(db.tree, P.audit)).some(e => e.action === 'PAIEMENT_ANNULE'));
 });
 
+test('v104 : annulation par le trésorier → avis au président ; « maintenir » garde l\'annulation', () => {
+    const db = newDb();
+    close(db, '2026-06', { c1: rel(0, 20) });
+    const p1 = pay(db, 'c1', 5000, { client: 'Awa' });
+    const r = C.buildPaymentCancelOps(state(db), { paths: P, paiementId: p1.paiementId, motif: 'Doublon', user: USER_T, now: tick(), newId, signaler: true });
+    apply(db, r.updates);
+    const avis = getAt(db.tree, P.annulations + '/' + p1.paiementId);
+    assert.strictEqual(avis.statut, 'a_verifier'); assert.strictEqual(avis.montant, 5000);
+    assert.strictEqual(avis.annule_par, 'uT'); assert.strictEqual(avis.motif, 'Doublon'); assert.strictEqual(avis.client, 'Awa');
+    assert.strictEqual(getAt(db.tree, P.paiements + '/' + p1.paiementId + '/statut'), 'annule');
+    // Le président annule lui-même : pas d'avis.
+    const p2 = pay(db, 'c1', 1000);
+    apply(db, C.buildPaymentCancelOps(state(db), { paths: P, paiementId: p2.paiementId, motif: 'Erreur', user: USER_P, now: tick(), newId }).updates);
+    assert.strictEqual(getAt(db.tree, P.annulations + '/' + p2.paiementId), undefined);
+    // Maintenir : aucun paiement créé, montant dû inchangé.
+    const before = acc(db, 'c1').arrieres;
+    apply(db, C.buildCancelReviewOps(state(db), { paths: P, paiementId: p1.paiementId, avis, decision: 'confirme', user: USER_P, now: tick(), newId }).updates);
+    assert.strictEqual(getAt(db.tree, P.annulations + '/' + p1.paiementId + '/statut'), 'confirme');
+    assert.strictEqual(getAt(db.tree, P.annulations + '/' + p1.paiementId + '/traite_par'), 'uP');
+    assert.strictEqual(acc(db, 'c1').arrieres, before);
+    assert.strictEqual(getAt(db.tree, P.paiements + '/' + C.restoredPaymentId(p1.paiementId)), undefined);
+    assert.throws(() => C.buildCancelReviewOps(state(db), { paths: P, paiementId: p1.paiementId, avis: getAt(db.tree, P.annulations + '/' + p1.paiementId), decision: 'restaure', user: USER_P, now: tick(), newId }), /déjà été traitée/);
+    assert.ok(Object.values(getAt(db.tree, P.audit)).some(e => e.action === 'ANNULATION_CONFIRMEE'));
+});
+
+test('v104 : le président rétablit un paiement annulé par le trésorier : compte identique à avant l\'annulation', () => {
+    const db = newDb();
+    close(db, '2026-06', { c1: rel(0, 20) });
+    close(db, '2026-07', { c1: rel(20, 32) });
+    const p1 = pay(db, 'c1', 6000, { mode: 'wave', reference: 'W-1' });
+    const avant = acc(db, 'c1');
+    apply(db, C.buildPaymentCancelOps(state(db), { paths: P, paiementId: p1.paiementId, motif: 'Erreur de client', user: USER_T, now: tick(), newId, signaler: true }).updates);
+    assert.strictEqual(acc(db, 'c1').arrieres, avant.arrieres + 6000);
+    const avis = getAt(db.tree, P.annulations + '/' + p1.paiementId);
+    const r = C.buildCancelReviewOps(state(db), { paths: P, paiementId: p1.paiementId, avis, decision: 'restaure', releve: rel(32, 0), user: USER_P, now: tick(), newId });
+    apply(db, r.updates);
+    const rid = C.restoredPaymentId(p1.paiementId);
+    assert.strictEqual(r.paiementId, rid);
+    const old = getAt(db.tree, P.paiements + '/' + p1.paiementId), neu = getAt(db.tree, P.paiements + '/' + rid);
+    assert.strictEqual(old.statut, 'annule');                                   // historique conservé
+    assert.strictEqual(neu.statut, 'valide'); assert.strictEqual(neu.restaure_de, p1.paiementId); assert.strictEqual(neu.restaure_par, 'uP');
+    ['compteur_id', 'montant', 'date_paiement', 'mode', 'reference', 'numero_recu', 'encaisse_par'].forEach(k => assert.strictEqual(neu[k], old[k], k));
+    const apres = acc(db, 'c1');
+    assert.strictEqual(apres.arrieres, avant.arrieres); assert.strictEqual(apres.avance, avant.avance); assert.strictEqual(apres.total_paye, avant.total_paye);
+    assert.deepStrictEqual(apres.factures.map(f => [f.facture_id, f.statut, f.reste_a_payer]), avant.factures.map(f => [f.facture_id, f.statut, f.reste_a_payer]));
+    assert.strictEqual(getAt(db.tree, P.annulations + '/' + p1.paiementId + '/statut'), 'restaure');
+    assert.strictEqual(getAt(db.tree, P.annulations + '/' + p1.paiementId + '/paiement_restaure'), rid);
+    assert.strictEqual(getAt(db.tree, P.compteurs + '/c1/status'), 'impaye');  // statut du relevé recalculé
+    assert.ok(Object.values(getAt(db.tree, P.audit)).some(e => e.action === 'PAIEMENT_RESTAURE'));
+    assert.throws(() => C.buildCancelReviewOps(state(db), { paths: P, paiementId: p1.paiementId, avis: Object.assign({}, avis, { statut: 'a_verifier' }), decision: 'restaure', user: USER_P, now: tick(), newId }), /déjà été rétabli/);
+    assert.strictEqual(C.checkSoldes(state(db)).length, 0);
+});
+
 test('remise : réduit le montant net (motif obligatoire, pas au-delà du reste), en attente puis validée', () => {
     const db = newDb();
     close(db, '2026-06', { c1: rel(0, 20) });

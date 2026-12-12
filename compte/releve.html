@@ -211,7 +211,7 @@ function render() {
     const rows = acc.paiements.map(p => {
         const valid = p.statut === 'valide';
         return `<tr class="ev paiement ${valid ? '' : 'payment-cancelled'}"><td><time datetime="${esc(p.date_paiement)}">${paymentDate(p.date_paiement)}</time>
-            ${valid && UI.isPresident() ? `<button class="btn danger cancel-payment" data-cancel="${esc(p.paiement_id)}">Annuler</button>` : ''}
+            ${valid && UI.canCollect() ? `<button class="btn danger cancel-payment" data-cancel="${esc(p.paiement_id)}">Annuler</button>` : ''}
             ${valid && p.disponible > 0 ? `<div class="notice">À vérifier : ${fcfa(p.disponible)} non affectés aux factures.</div>` : ''}
             ${valid ? '' : '<div class="sub">Versement annulé</div>'}</td>
             <td class="money ${valid ? 'good' : ''}">${fcfa(p.montant)}</td></tr>`;
@@ -425,9 +425,16 @@ document.querySelector('main').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.cancel) {
-        if (!UI.isPresident()) return;
+        if (!UI.canCollect()) return;
         const payment = UI.getState().paiements[b.dataset.cancel];
         if (!payment || payment.statut !== 'valide') return;
+        // v104 : le trésorier peut aussi annuler ; il donne un motif et le président en est avisé.
+        if (!UI.isPresident()) {
+            withMotif(`Annuler le versement de ${fcfa(payment.montant)}`, 'Pourquoi annuler ce versement ? (obligatoire)', (motif) =>
+                UI.run((S, base) => C.buildPaymentCancelOps(S, { ...base, paiementId: payment.paiement_id, motif, releve, signaler: true, client: (releve && releve.name) || '' })).then(render),
+                'Le président sera avisé de cette annulation et pourra rétablir le versement.');
+            return;
+        }
         if (!confirm(`Annuler le versement de ${fcfa(payment.montant)} du ${paymentDate(payment.date_paiement)} ? Le reste à payer sera recalculé.`)) return;
         b.disabled = true;
         UI.run((S, base) => C.buildPaymentCancelOps(S, { ...base, paiementId: payment.paiement_id, motif: 'Erreur de saisie — annulation depuis le relevé', releve }))
