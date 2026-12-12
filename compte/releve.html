@@ -36,7 +36,8 @@
 <main class="wrap" id="client-view">
     <section class="card" aria-labelledby="client">
         <div class="top">
-            <a class="back" href="../statistiques/stats.html"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i><span>Retour</span></a>
+            <a class="back" href="../statistiques/stats.html"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg><span>Retour</span></a>
+            <div class="avatar" id="client-avatar" aria-hidden="true"></div>
             <div class="who">
                 <div class="eyebrow">Fiche client</div>
                 <h1 id="client">Chargement…</h1>
@@ -75,8 +76,8 @@
         <p class="sub" id="archive-status" role="status"></p>
         <div id="archive-content" aria-busy="false"></div>
         <div class="archive-toolbar">
-            <button class="btn" id="retry-archives" hidden>Réessayer les factures</button>
-            <button class="btn" id="hide-archives">Fermer les détails</button>
+            <button class="btn" id="retry-archives" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.74 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg><span>Réessayer les factures</span></button>
+            <button class="btn" id="hide-archives"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg><span>Fermer les détails</span></button>
         </div>
     </section>
 </main>
@@ -109,6 +110,7 @@ function returnToStatistics(event) {
 document.querySelector('a.back').addEventListener('click', returnToStatistics);
 document.getElementById('compta-migration').addEventListener('click', event => { if (event.target.closest('a')) returnToStatistics(event); });
 document.getElementById('client-view').dataset.view = detailsView ? 'factures' : 'versements';
+document.body.dataset.view = detailsView ? 'factures' : 'versements';
 document.getElementById('statement').hidden = detailsView;
 document.getElementById('payments-section').hidden = detailsView;
 if (detailsView) {
@@ -131,10 +133,32 @@ function paymentDate(iso) {
     const date = new Date(iso);
     return Number.isFinite(date.getTime()) ? date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : 'Date inconnue';
 }
+const ICONS = {
+    meter: 'M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z',
+    place: 'M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z',
+    drop: 'M12 2.7l5.66 5.65a8 8 0 1 1-11.32 0z',
+    receipt: 'M18 17H6v-2h12v2zm0-4H6v-2h12v2zm0-4H6V7h12v2zM3 22l1.5-1.5L6 22l1.5-1.5L9 22l1.5-1.5L12 22l1.5-1.5L15 22l1.5-1.5L18 22l1.5-1.5L21 22V2l-1.5 1.5L18 2l-1.5 1.5L15 2l-1.5 1.5L12 2l-1.5 1.5L9 2 7.5 3.5 6 2 4.5 3.5 3 2v20z',
+    paid: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z',
+    partial: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18V4a8 8 0 0 1 0 16z',
+    pending: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67V7z',
+    cancel: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM4 12a8 8 0 0 1 12.9-6.31L5.69 16.9A7.9 7.9 0 0 1 4 12zm8 8a7.9 7.9 0 0 1-4.9-1.69L18.31 7.1A8 8 0 0 1 12 20z',
+    warning: 'M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z',
+    wallet: 'M21 18v1a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v1h-9a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h9zm-9-2h10V8H12v8zm4-2.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z',
+    list: 'M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z',
+    person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z'
+};
+const icon = (name, cls = 'ic') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${ICONS[name]}"/></svg>`;
 function setMeta(numero, zone) {
     document.getElementById('meta').innerHTML =
-        `<span class="chip"><i class="fa-solid fa-gauge"></i>Compteur n°${esc(numero || '—')}</span>` +
-        `<span class="chip"><i class="fa-solid fa-location-dot"></i>${esc(zone || 'Sans zone')}</span>`;
+        `<span class="chip">${icon('meter')}<span>Compteur n°${esc(numero || '—')}</span></span>` +
+        `<span class="chip">${icon('place')}<span>${esc(zone || 'Sans zone')}</span></span>`;
+}
+/** Avatar de l'en-tête : initiales du client (affichage seulement). */
+function setAvatar(name) {
+    const words = String(name || '').trim().split(/\s+/).filter(w => /^[\p{L}\p{N}]/u.test(w));
+    const initials = words.length && !/^(Client|Chargement…|Fiche client)$/.test(String(name).trim())
+        ? (words[0][0] + (words.length > 1 ? words[words.length - 1][0] : '')).toUpperCase() : '';
+    document.getElementById('client-avatar').innerHTML = initials ? `<span>${esc(initials)}</span>` : icon('person');
 }
 
 function render() {
@@ -320,11 +344,21 @@ async function loadCustomerArchives(force = false) {
     return archivePromise;
 }
 
+// Statut affiché d'une facture (libellé, ton, icône) : repris de la facture du grand livre, sinon de l'archive.
+const INVOICE_BADGES = {
+    payee: ['Payée', 'success', 'paid'], partielle: ['Payée en partie', 'info', 'partial'], ouverte: ['À payer', 'danger', 'pending'],
+    annulee: ['Annulée', 'neutral', 'cancel'], verifier: ['À vérifier', 'warning', 'warning']
+};
+const badge = (key, cls = '') => { const [label, tone, ic] = INVOICE_BADGES[key]; return `<span class="badge badge--${tone} ${cls}">${icon(ic)}<span>${label}</span></span>`; };
+const amountHtml = value => `<span class="amount">${fcfa(value)}</span>`;
+let archiveHtml = '';
+
 function renderArchives(acc) {
     const ledger = Object.fromEntries(acc.factures.map(f => [f.cycle, f]));
     const months = [...new Set([...Object.keys(archiveRecords), ...Object.keys(ledger)])].sort().reverse();
     document.getElementById('archive-status').textContent = `${months.length} facture(s) — uniquement ce client.`;
-    document.getElementById('archive-content').innerHTML = !months.length ? '<p class="empty">Aucune facture archivée pour ce client.</p>' : `<table class="simple-table" id="archives-table"><thead><tr><th scope="col">Mois</th><th class="money" scope="col">Facture</th><th class="money" scope="col">Payé</th><th class="money" scope="col">Reste</th></tr></thead><tbody>${months.map(month => {
+    const indexText = value => value == null || value === '' || !Number.isFinite(Number(value)) ? '—' : Number(value).toLocaleString('fr-FR', {maximumFractionDigits:3}) + ' m³';
+    const rows = months.map(month => {
         const f = ledger[month];
         const record = archiveRecords[month];
         const old = record ? B.computeCurrent(record) : null;
@@ -333,9 +367,44 @@ function renderArchives(acc) {
         const due = f ? f.reste_a_payer : Math.max(0, amount - paid);
         const previous = record && record.last_index != null ? record.last_index : f && f.ancien_index;
         const next = record && record.new_index != null ? record.new_index : f && f.nouvel_index;
-        const indexText = value => value == null || value === '' || !Number.isFinite(Number(value)) ? '—' : Number(value).toLocaleString('fr-FR', {maximumFractionDigits:3}) + ' m³';
-        return `<tr><th scope="row"><span>${esc(cyc(month))}</span><span class="archive-index">${indexText(previous)} – ${indexText(next)}</span></th><td class="money">${!f && old.anomalie ? 'À vérifier' : fcfa(amount)}</td><td class="money good">${fcfa(paid)}</td><td class="money">${!f && old.anomalie ? '—' : fcfa(due)}</td></tr>`;
-    }).join('')}</tbody></table>${acc.factures.some(f => f.probleme && f.probleme.actif) ? `<details id="invoice-checks"><summary>Relevés à vérifier</summary>${acc.factures.filter(f => f.probleme && f.probleme.actif).map(f => `<div class="m"><strong>Facture ${esc(cyc(f.cycle))}</strong><p class="sub">${f.ancien_index != null ? `Index ${esc(f.ancien_index)} → ${esc(f.nouvel_index)} · ${esc(f.consommation)} m³` : ''}</p>${f.probleme && f.probleme.actif ? `<p class="notice">${f.probleme.resolu ? 'Relevé vérifié' : 'Consommation élevée : ' + esc(f.probleme.valeur_m3) + ' m³'}</p>${!f.probleme.resolu && (UI.isPresident() || role === 'secrétaire') ? `<button class="btn" data-resolve="${esc(f.facture_id)}">Marquer le relevé vérifié</button>` : ''}` : ''}</div>`).join('')}</details>` : ''}`;
+        const anomaly = !f && old.anomalie;
+        const status = anomaly ? 'verifier' : f && (f.annulee || f.statut === 'annulee') ? 'annulee'
+            : f && INVOICE_BADGES[f.statut] ? f.statut : due <= 0 ? 'payee' : paid > 0 ? 'partielle' : 'ouverte';
+        return { month, amount, paid, due, previous, next, anomaly, status };
+    });
+    const content = document.getElementById('archive-content');
+    if (!months.length) {
+        const html = `<div class="empty inv-empty">${icon('receipt', 'ic inv-empty__icon')}<p>Aucune facture archivée pour ce client.</p></div>`;
+        if (archiveHtml !== html || !content.firstChild) { content.innerHTML = html; archiveHtml = html; }
+        return;
+    }
+    // Résumé : sommes des colonnes affichées (les relevés « À vérifier » n'ont pas de montant).
+    const counted = rows.filter(r => !r.anomaly);
+    const sum = (list, key) => list.reduce((total, r) => total + (Number(r[key]) || 0), 0);
+    const billed = sum(counted, 'amount'), paidTotal = sum(rows, 'paid'), dueTotal = sum(counted, 'due');
+    const toCheck = rows.length - counted.length;
+    const summary = `<div class="inv-summary" role="group" aria-label="Résumé des factures">
+        <div class="tile"><span class="tile__label">${icon('receipt')}Total facturé</span><span class="tile__value">${amountHtml(billed)}</span></div>
+        <div class="tile tile--paid"><span class="tile__label">${icon('paid')}Total payé</span><span class="tile__value">${amountHtml(paidTotal)}</span></div>
+        <div class="tile ${dueTotal > 0 ? 'tile--due' : 'tile--clear'}"><span class="tile__label">${icon('wallet')}Solde restant</span><span class="tile__value">${amountHtml(dueTotal)}</span></div>
+        <div class="tile"><span class="tile__label">${icon('list')}Factures</span><span class="tile__value">${rows.length}</span></div>
+    </div>${toCheck ? `<p class="inv-note">${icon('warning')}<span>${toCheck} relevé(s) à vérifier : non compté(s) dans les totaux.</span></p>` : ''}`;
+    // Montants longs (≥ 1 million) : les cartes mobiles passent en liste libellé / valeur, rien n'est tronqué.
+    const longAmounts = rows.some(r => [r.amount, r.paid, r.due].some(v => fcfa(v).length > 9));
+    const table = `<table id="archives-table" class="inv-table${longAmounts ? ' inv-table--long' : ''}" role="table" aria-labelledby="archive-title"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Mois</th><th scope="col" role="columnheader">Statut</th><th class="money" scope="col" role="columnheader">Facture</th><th class="money" scope="col" role="columnheader">Payé</th><th class="money" scope="col" role="columnheader">Reste</th></tr></thead><tbody role="rowgroup">${rows.map((r, i) => {
+        const ratio = !r.anomaly && r.amount > 0 ? Math.max(0, Math.min(100, Math.round(r.paid / r.amount * 100))) : null;
+        return `<tr class="inv inv--${r.status}" role="row" style="--i:${Math.min(i, 12)}">
+            <th scope="row" role="rowheader" class="inv-month"><span class="inv-head"><span class="inv-title">${esc(cyc(r.month))}</span>${badge(r.status, 'badge--inline')}</span>
+                <span class="inv-sub">${icon('drop')}<span class="archive-index"><span class="idx">${esc(indexText(r.previous))}</span> – <span class="idx">${esc(indexText(r.next))}</span></span></span>${ratio == null ? '' : `<span class="inv-progress" aria-hidden="true"><span style="width:${ratio}%"></span></span>`}</th>
+            <td class="inv-status" role="cell" data-label="Statut">${badge(r.status)}</td>
+            <td class="money inv-amount" role="cell" data-label="Facture">${r.anomaly ? '<span class="amount muted">À vérifier</span>' : amountHtml(r.amount)}</td>
+            <td class="money inv-paid" role="cell" data-label="Payé">${amountHtml(r.paid)}</td>
+            <td class="money inv-due" role="cell" data-label="Reste">${r.anomaly ? '<span class="amount muted">—</span>' : amountHtml(r.due)}</td></tr>`;
+    }).join('')}</tbody></table>`;
+    const checks = acc.factures.some(f => f.probleme && f.probleme.actif) ? `<details id="invoice-checks"><summary>${icon('warning')}<span>Relevés à vérifier</span></summary>${acc.factures.filter(f => f.probleme && f.probleme.actif).map(f => `<div class="m"><strong>Facture ${esc(cyc(f.cycle))}</strong><p class="sub">${f.ancien_index != null ? `Index ${esc(f.ancien_index)} → ${esc(f.nouvel_index)} · <span class="idx">${esc(f.consommation)} m³</span>` : ''}</p>${f.probleme && f.probleme.actif ? `<p class="notice">${f.probleme.resolu ? 'Relevé vérifié' : 'Consommation élevée : <span class="idx">' + esc(f.probleme.valeur_m3) + ' m³</span>'}</p>${!f.probleme.resolu && (UI.isPresident() || role === 'secrétaire') ? `<button class="btn" data-resolve="${esc(f.facture_id)}">Marquer le relevé vérifié</button>` : ''}` : ''}</div>`).join('')}</details>` : '';
+    const html = summary + table + checks;
+    // Rendu seulement si le contenu change : pas de clignotement ni d'animation rejouée à chaque synchronisation.
+    if (archiveHtml !== html || !content.firstChild) { content.innerHTML = html; archiveHtml = html; }
 }
 
 document.getElementById('retry-archives').onclick = () => loadCustomerArchives(true);
@@ -383,6 +452,7 @@ function applyClientSnapshot(snap) {
     releveLoaded = true; releveError = false;
     const src = releve || (Object.values(UI.getState().factures).find(f => f.compteur_id === cid) || {});
     document.getElementById('client').textContent = (releve ? releve.name : src.client) || 'Client';
+    setAvatar(document.getElementById('client').textContent);
     setMeta(releve ? releve.numero_compteur : src.numero_compteur, releve ? releve.zone : src.zone);
 }
 async function loadClient() {
