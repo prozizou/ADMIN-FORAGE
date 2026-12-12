@@ -359,7 +359,7 @@
             live.S = { factures: c.S.factures || {}, paiements: c.S.paiements || {}, affectations: c.S.affectations || {}, ajustements: c.S.ajustements || {}, soldes: c.S.soldes || {} };
             migration = c.migration || null;
             // Marge de 24 h sur « modifié depuis » : horloges des téléphones pas toujours à l'heure.
-            delta = { since: new Date(Date.parse(c.savedAt) - 864e5).toISOString(), pending: null, busy: false, waiters: [], t0: Date.now(), reported: false, recentFailed: false };
+            delta = { savedAt: c.savedAt, synced: false, since: new Date(Date.parse(c.savedAt) - 864e5).toISOString(), pending: null, busy: false, waiters: [], t0: Date.now(), reported: false, recentFailed: false };
             var now = Date.now();
             NODES.forEach(function (n) { live.got[n] = true; live.failed[n] = false; live.firstAt[n] = now; });
             fire();                                   // montants affichés tout de suite (copie locale)
@@ -430,6 +430,7 @@
         });
         return work.then(function () {
             live.S.soldes = next;
+            delta.synced = true;
             live.got.soldes = true; live.failed.soldes = false; live.attempts.soldes = 0;
             fire(); scheduleSave();
             if (!delta.reported) {
@@ -542,6 +543,8 @@
     }
     function retry() { return restart(true); }
     function getStatus() { return lastInfo; }
+    /** Copie du téléphone en cours d'utilisation : { savedAt, synced } (synced = confirmée par le serveur), sinon null. */
+    function localCopy() { return delta ? { savedAt: delta.savedAt, synced: !!delta.synced } : null; }
 
     function getState() { return state || C.emptyState(); }
     function isReady() { return ready; }
@@ -930,7 +933,7 @@
     }
 
     root.ComptaUI = {
-        init: init, reload: reload, subscribe: subscribe, run: run, retry: retry, restart: restart, getStatus: getStatus,
+        init: init, reload: reload, subscribe: subscribe, run: run, retry: retry, restart: restart, getStatus: getStatus, localCopy: localCopy,
         getState: getState, isReady: isReady, getMigration: getMigration, isMigrated: isMigrated,
         canCollect: canCollect, isPresident: isPresident, user: user, newId: newId,
         openPaymentDialog: openPaymentDialog, openPaymentCancelDialog: openPaymentCancelDialog, openCancellationReview: openCancellationReview, watchCancellations: watchCancellations, openMigrationDialog: openMigrationDialog, migrationBanner: migrationBanner,

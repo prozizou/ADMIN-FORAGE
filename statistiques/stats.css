@@ -749,3 +749,4 @@ body { background: var(--bg); }
 .cancel-review-banner .ms { width: 22px; height: 22px; flex: none; fill: currentColor; }
 .cancel-review-banner span { flex: 1; min-width: 0; }
 .cancel-review-banner button { flex: none; min-height: 44px; padding: 0 16px; border: 0; border-radius: 999px; background: #c2410c; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+.stats-loading.phone-copy { background: #fff7ed; color: #9a3412; border: 1px solid #fdba74; }
