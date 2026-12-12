@@ -21,6 +21,8 @@ function village() {
     F.agents.ag2 = { agent: 'Agent Deux', zone: 'Sud', agent_tel: '772223344' };
     Object.assign(F.compteurs.c1, { agent_id: 'ag1', agent_name: 'Agent Un', agent_tel: '771234567' });
     Object.assign(F.compteurs.c2, { agent_id: 'ag1', agent_name: 'Agent Un', agent_tel: '771234567' });
+    // Transféré avec la v104 (quartier resté celui de l'ancien agent).
+    Object.assign(F.compteurs.c3, { agent_id: 'ag2', agent_name: 'Agent Deux', zone: 'Nord', agent_transfert: { de: 'ag1', vers: 'ag2', le: '2026-12-11T10:00:00Z' } });
     const r = C.buildPaymentOps(C.normState(F), {
         paths: C.pathsFor('Asufor/' + FA), compteurId: 'c1', montant: 2000, mode: 'especes', numero_recu: 'R-77', client: 'Aminata',
         paiementId: 'pay1', user: { uid: 'tres', nom: 'Trésorier', role: 'trésorier' }, now: new Date(Date.now() - 7200e3).toISOString(), newId: (() => { let n = 0; return () => 'ev' + (++n); })()
@@ -38,7 +40,7 @@ const node = (tree, p) => p.split('/').reduce((n, k) => n && n[k], tree);
     const ready = page => page.waitForFunction(() => document.getElementById('stats-summary')?.getAttribute('aria-busy') === 'false');
     let tree = village();
     try {
-        console.log('Annulation par le trésorier, avis au président, transfert de compteur');
+        console.log('Annulation par le trésorier, avis au président, transfert de compteur (Installation Compteur)');
         {
             const { page, errors } = await newPage(browser, 'trésorier', tree);
             await page.setViewportSize({ width: 412, height: 900 });
@@ -96,25 +98,56 @@ const node = (tree, p) => p.split('/').reduce((n, k) => n && n[k], tree);
                 await page.locator('.cui-box [data-close]').click();
                 await page.waitForFunction(() => document.getElementById('cancel-review').style.display === 'none');
             });
-            const card = page.locator('[data-counter-id="c1"]');
-            await check('président : transfert du compteur (et des autres compteurs de l\'agent) vers un autre agent', async () => {
-                await card.locator('[data-action="transfer"]').click();
-                await page.locator('.cui-box h3', { hasText: 'Transférer le compteur' }).waitFor();
-                assert.match(await page.locator('.cui-box .cui-due').textContent(), /Agent Un/);
-                await page.selectOption('#tr-agent', 'ag2');
-                await page.check('#tr-all');
-                await page.click('#tr-yes');
-                await page.waitForFunction(() => !document.querySelector('.cui-ov'));
+            await check('statistiques (v105) : ni « Transférer » ni « Paiements » sur les cartes du président', async () => {
+                assert.equal(await page.locator('#releves-list [data-action="transfer"], #releves-list [data-action="payments"]').count(), 0);
+                assert.ok(await page.locator('[data-counter-id="c1"] [data-action="details"]').count() === 1);
+            });
+            await page.goto(base + '/counter/list.html');
+            await check('Installation Compteur : le président transfère UN compteur ; le quartier devient celui du nouvel agent', async () => {
+                await page.click('#tab-transfer');
+                await page.fill('#trSearch', 'amin');
+                await page.locator('.tr-result', { hasText: 'Aminata' }).click();
+                assert.match(await page.locator('#trSelected').innerText(), /Agent actuel\s+Agent Un[\s\S]*Quartier actuel\s+Nord/);
+                assert.equal(await page.locator('#trAgent option[value="ag1"]').count(), 0, "l'agent actuel n'est pas proposé");
+                assert.equal(await page.locator('#pane-transfer input[type="checkbox"]').count(), 0, 'aucun transfert en masse');
+                await page.selectOption('#trAgent', 'ag2');
+                assert.match(await page.locator('#trSelected').innerText(), /Nouvel agent\s+Agent Deux[\s\S]*Nouveau quartier\s+Sud/);
+                await page.click('#trSubmit');
+                await page.locator('#trMsg.msg-success').waitFor();
                 const F = (await page.evaluate(() => JSON.parse(JSON.stringify(window.__DB.tree)))).Asufor[FA];
-                for (const k of ['c1', 'c2']) {
-                    assert.equal(F.compteurs[k].agent_id, 'ag2');
-                    assert.equal(F.compteurs[k].agent_name, 'Agent Deux');
-                    assert.equal(F.compteurs[k].agent_tel, '772223344');
-                    assert.equal(F.compteurs[k].agent_transfert.de, 'ag1');
-                }
+                assert.equal(F.compteurs.c1.agent_id, 'ag2');
+                assert.equal(F.compteurs.c1.agent_name, 'Agent Deux');
+                assert.equal(F.compteurs.c1.agent_tel, '772223344');
+                assert.equal(F.compteurs.c1.zone, 'Sud');
+                assert.deepEqual([F.compteurs.c1.agent_transfert.de, F.compteurs.c1.agent_transfert.zone_avant], ['ag1', 'Nord']);
                 assert.equal(F.compteurs.c1.new_index, tree.Asufor[FA].compteurs.c1.new_index, 'index inchangé');
+                assert.equal(F.compteurs.c2.agent_id, 'ag1', 'les autres compteurs de l\'agent ne bougent pas');
+            });
+            await check('compteur transféré avant v105 : « Mettre le quartier à jour » aligne le quartier sur l\'agent', async () => {
+                await page.fill('#trSearch', 'aminata');
+                await page.locator('.tr-result').first().click();
+                assert.equal(await page.locator('#trFixZone').isVisible(), false, 'quartier déjà à jour : pas de bouton');
+                await page.fill('#trSearch', 'coumba');
+                await page.locator('.tr-result', { hasText: 'Coumba' }).click();
+                assert.equal(await page.locator('#trFixZone').innerText(), 'Mettre le quartier à jour : Sud');
+                await page.click('#trFixZone');
+                await page.locator('#trMsg.msg-success', { hasText: 'Quartier mis à jour' }).waitFor();
+                const c3 = (await page.evaluate(() => JSON.parse(JSON.stringify(window.__DB.tree)))).Asufor[FA].compteurs.c3;
+                assert.deepEqual([c3.zone, c3.agent_id, c3.agent_transfert.zone_avant], ['Sud', 'ag2', 'Nord']);
+                assert.equal(await page.locator('#trFixZone').isVisible(), false);
             });
             await check('aucune erreur JavaScript (président)', () => assert.deepEqual(errors, []));
+            await page.context().close();
+        }
+        {
+            const { page, errors } = await newPage(browser, 'secrétaire', tree);
+            await page.goto(base + '/counter/list.html');
+            await page.locator('#agentSelect option[value*="ag1"]').waitFor({ state: 'attached' });
+            await check('Installation Compteur : pas d\'onglet « Transférer » pour le secrétaire', async () => {
+                assert.equal(await page.locator('#tabs').isVisible(), false);
+                assert.equal(await page.locator('#pane-new').isVisible(), true);
+            });
+            await check('aucune erreur JavaScript (secrétaire)', () => assert.deepEqual(errors, []));
             await page.context().close();
         }
     } finally {

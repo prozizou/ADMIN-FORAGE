@@ -74,12 +74,12 @@ const rgb = c => c.replace(/\s/g, '');
             assert.match(a.cls, /citem-alert-warn/);
             assert.ok(a.h <= 36, 'encadré compact (' + a.h + ' px)');
         });
-        await check('actions : Encaisser plein bleu, Paiements tonal, Détails contour', async () => {
+        await check('actions : Encaisser plein bleu, Détails contour (plus de « Paiements », v105)', async () => {
             const st = await card('c1').locator('.client-action-chip').evaluateAll(chips => chips.map(c => ({ a: c.dataset.action, bg: getComputedStyle(c).backgroundColor, border: getComputedStyle(c).borderTopColor })));
-            assert.deepEqual(st.slice(0, 3).map(x => x.a), ['collect', 'payments', 'details']);
+            assert.deepEqual(st.slice(0, 2).map(x => x.a), ['collect', 'details']);
+            assert.ok(!st.some(x => x.a === 'payments'));
             assert.equal(rgb(st[0].bg), 'rgb(0,82,254)');
-            assert.equal(rgb(st[1].bg), 'rgb(227,235,255)');
-            assert.equal(rgb(st[2].bg), 'rgba(0,0,0,0)');
+            assert.equal(rgb(st[1].bg), 'rgba(0,0,0,0)');
         });
         for (const width of [320, 360, 412, 768, 1440]) {
             await check('largeur ' + width + ' : aucune coupure ni débordement' + (width >= 360 ? ', trois actions visibles' : ''), async () => {
@@ -95,7 +95,7 @@ const rgb = c => c.replace(/\s/g, '');
                 });
                 assert.equal(m.overflow, false);
                 assert.ok(m.unbroken, 'montant ou unité coupé sur deux lignes');
-                if (width >= 360) assert.ok(m.visible, 'Encaisser · Paiements · Détails visibles sans balayer');
+                if (width >= 360) assert.ok(m.visible, 'premières actions visibles sans balayer');
             });
         }
         assert.deepEqual(errors, []);

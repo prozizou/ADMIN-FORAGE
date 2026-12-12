@@ -289,7 +289,7 @@ async function main() {
             }));
             assert.deepStrictEqual(bad, []);
             const labels = await page.$$eval('.bg-non-releve .client-action-chip', b => b.map(x => x.textContent.trim()));
-            assert.ok(labels.includes('Relever') && labels.includes('Paiements'), labels.join('|'));
+            assert.ok(labels.includes('Relever') && labels.includes('Détails') && !labels.includes('Paiements'), labels.join('|'));
         });
         if (width === 360) await page.screenshot({ path: process.env.SHOT_DIR ? process.env.SHOT_DIR + '/liste-360.png' : '/tmp/liste-360.png' });
         if (width === 360) { await page.evaluate(() => window.scrollTo(0, 0)); await page.screenshot({ path: (process.env.SHOT_DIR || '/tmp') + '/haut-360.png' }); }

@@ -30,7 +30,9 @@ const counters = page => page.evaluate(() => ({ reads:window.__DB.reads.length, 
         const card = key => page.locator('[data-counter-id="' + key + '"]');
         assert.equal(await card('c1').locator('.citem-actions select').count(), 0);
         assert.ok(await card('c1').locator('.client-action-chip').count() >= 3);
-        assert.equal(await card('c1').locator('[data-action="payments"]').innerText(), 'Paiements');
+        // v105 : plus de chip « Paiements » ; « Détails » donne factures + historique des versements.
+        assert.equal(await card('c1').locator('[data-action="payments"]').count(), 0);
+        assert.equal(await card('c1').locator('[data-action="details"]').innerText(), 'Détails');
         for (const width of [320,390,768,1440]) {
             await page.setViewportSize({width,height:780});
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -44,7 +46,7 @@ const counters = page => page.evaluate(() => ({ reads:window.__DB.reads.length, 
         }
         await page.setViewportSize({width:390,height:780});
         await card('c1').scrollIntoViewIfNeeded();
-        await card('c1').locator('[data-action="payments"]').focus();
+        await card('c1').locator('[data-action="details"]').focus();
         await page.evaluate(() => {
             window.__initialDocument = document;
             window.__firstCard = document.querySelector('[data-counter-id="c1"]');
@@ -53,21 +55,24 @@ const counters = page => page.evaluate(() => ({ reads:window.__DB.reads.length, 
             window.__viewY = scrollY;
         });
         const initial = await counters(page);
-        await card('c1').locator('[data-action="payments"]').click();
+        await card('c1').locator('[data-action="details"]').click();
         const customer = page.frameLocator('#customer-frame');
-        await customer.locator('#btn-pay').waitFor({state:'visible'});
+        await customer.locator('#payments-section').waitFor({state:'visible'});
         assert.equal(await customer.locator('#client').innerText(), 'Aminata');
-        await customer.locator('#btn-pay').click();
-        await customer.locator('#cui-montant').fill('2000');
-        await customer.locator('#cui-ok').click();
-        await customer.locator('#cui-close').waitFor();
-        await customer.locator('#cui-close').click();
-        await page.waitForFunction(() => document.querySelector('[data-counter-id="c1"] .citem-amt').textContent.replace(/\D/g,'') === '5500');
+        assert.equal(await customer.locator('#history-title').innerText(), 'Historique des versements');
         await customer.locator('a.back').click();
         await page.waitForSelector('#customer-frame', {state:'detached'});
         assert.deepEqual(await counters(page), initial, 'le retour ne recrée aucune écoute et ne refait aucune lecture globale');
         assert.deepEqual(await page.evaluate(() => ({ document:document===window.__initialDocument, stable:window.__otherCard===document.querySelector('[data-counter-id="c2"]'), unchanged:window.__otherMarkup===window.__otherCard.innerHTML, scroll:Math.abs(scrollY-window.__viewY)<=2 })), {document:true, stable:true, unchanged:true, scroll:true});
-        console.log('✓ bilan épuré, chip Paiements, retour après versement sans rechargement ni remplacement des autres cartes');
+        console.log('✓ bilan épuré, chip Détails (factures + versements), retour sans rechargement ni remplacement des autres cartes');
+        // Versement via « Encaisser » (même fenêtre que l'ancienne vue Paiements) : la carte se met à jour sur place.
+        await card('c1').locator('[data-action="collect"]').click();
+        await page.locator('#cui-montant').fill('2000');
+        await page.locator('#cui-ok').click();
+        await page.locator('#cui-close').waitFor();
+        await page.locator('#cui-close').click();
+        await page.waitForFunction(() => document.querySelector('[data-counter-id="c1"] .citem-amt').textContent.replace(/\D/g,'') === '5500');
+        console.log('✓ Encaisser depuis la carte : montant mis à jour sans rechargement');
 
         const cancel = card('c1').locator('[data-action="cancel"]');
         await cancel.locator('.action-label.is-marquee').waitFor();

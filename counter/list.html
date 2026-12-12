@@ -125,7 +125,28 @@
 
         option { background: #ffffff; color: #1e293b; }
 
-        #btnSubmit {
+        /* v105 : onglets Nouveau compteur / Transférer (président) */
+        .tabs { display: flex; gap: 6px; padding: 4px; margin: -12px 0 24px; border-radius: 12px; background: rgba(15, 23, 42, 0.05); }
+        .tabs[hidden] { display: none; }
+        .tab { flex: 1; min-height: 44px; border: 0; border-radius: 9px; background: transparent; color: var(--text-muted); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+        .tab[aria-selected="true"] { background: #fff; color: var(--primary); box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12); }
+        .tr-results { display: grid; gap: 6px; margin: -10px 0 18px; }
+        .tr-results:empty { display: none; }
+        .tr-result { display: flex; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 10px 12px; text-align: left; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: #1e293b; font: inherit; font-size: 14px; cursor: pointer; }
+        .tr-result small { color: var(--text-muted); white-space: nowrap; }
+        .tr-result:hover, .tr-result:focus-visible { border-color: var(--primary); background: rgba(37, 99, 235, 0.05); }
+        .tr-selected { margin: 0 0 20px; padding: 12px 14px; border-radius: 10px; background: rgba(15, 23, 42, 0.04); font-size: 14px; }
+        .tr-selected[hidden] { display: none; }
+        .tr-selected b { display: block; font-size: 16px; margin-bottom: 6px; }
+        .tr-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+        .tr-row span:first-child { color: var(--text-muted); }
+        .tr-row span:last-child { font-weight: 600; text-align: right; }
+        .tr-row.tr-new span:last-child { color: var(--primary); }
+        .tr-fix { width: 100%; min-height: 44px; margin-top: 10px; padding: 10px 14px; border: 1px solid var(--primary); border-radius: 8px; background: #fff; color: var(--primary); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+        .tr-fix[hidden] { display: none; }
+        .tr-note { margin: -8px 0 4px; color: var(--text-muted); font-size: 12.5px; line-height: 1.45; }
+
+        #btnSubmit, #trSubmit {
             width: 100%;
             padding: 16px;
             background: var(--primary);
@@ -143,8 +164,8 @@
             gap: 10px;
         }
 
-        #btnSubmit:hover:not(:disabled) { opacity: 0.9; }
-        #btnSubmit:disabled { background: #94a3b8; cursor: not-allowed; }
+        #btnSubmit:hover:not(:disabled), #trSubmit:hover:not(:disabled) { opacity: 0.9; }
+        #btnSubmit:disabled, #trSubmit:disabled { background: #94a3b8; cursor: not-allowed; }
 
         .spinner {
             width: 18px;
@@ -158,7 +179,7 @@
 
         @keyframes spin { to { transform: rotate(360deg); } }
 
-        #msg {
+        #msg, #trMsg {
             text-align: center;
             font-size: 0.85rem;
             margin-top: 12px;
@@ -190,6 +211,13 @@
     <img class="brand-logo" src="../icons/logo.png" alt="Satigué Eau">
     <h2>📟 Installation Compteur</h2>
 
+    <!-- v105 : le transfert d'un compteur vers un autre agent (président) se fait ici, plus dans les statistiques. -->
+    <div class="tabs" id="tabs" role="tablist" aria-label="Installation ou transfert" hidden>
+        <button type="button" class="tab" role="tab" id="tab-new" aria-controls="pane-new" aria-selected="true">Nouveau compteur</button>
+        <button type="button" class="tab" role="tab" id="tab-transfer" aria-controls="pane-transfer" aria-selected="false">Transférer</button>
+    </div>
+
+    <div id="pane-new" role="tabpanel" aria-labelledby="tab-new">
     <div class="input-layout" id="wrap-agent">
         <label>Agent Responsable</label>
         <select id="agentSelect" aria-label="Sélectionner un agent responsable">
@@ -218,12 +246,31 @@
     </button>
 
     <div id="msg"></div>
+    </div>
+
+    <div id="pane-transfer" role="tabpanel" aria-labelledby="tab-transfer" hidden>
+        <div class="input-layout" id="wrap-tr-search">
+            <label for="trSearch">Compteur à transférer</label>
+            <input type="search" id="trSearch" placeholder="Nom du client ou n° de compteur" autocomplete="off">
+        </div>
+        <div class="tr-results" id="trResults" role="list"></div>
+        <div class="tr-selected" id="trSelected" hidden></div>
+        <div class="input-layout" id="wrap-tr-agent">
+            <label for="trAgent">Nouvel agent</label>
+            <select id="trAgent"><option value="">Choisissez d'abord le compteur</option></select>
+        </div>
+        <p class="tr-note">Le quartier du compteur devient celui du nouvel agent. Les index, factures et paiements ne changent pas ; le nouvel agent verra le compteur dans sa tournée dès sa prochaine connexion.</p>
+        <button id="trSubmit" type="button" disabled>TRANSFÉRER</button>
+        <button id="trFixZone" type="button" class="tr-fix" hidden></button>
+        <div id="trMsg" role="status"></div>
+    </div>
+
     <a href="../home/accueil.html" class="footer-link">← Retourner à l'accueil</a>
 </div>
 
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-    import { getDatabase, goOffline, goOnline, ref, push, onValue, onChildAdded, onChildChanged, onChildRemoved, get, runTransaction } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+    import { getDatabase, goOffline, goOnline, ref, push, update, onValue, onChildAdded, onChildChanged, onChildRemoved, get, runTransaction } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
     import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
     // ✅ Vérification d'accès
@@ -285,6 +332,7 @@
     const agentsCacheKey = 'agents:' + P.agents;
 
     function renderAgentOptions() {
+        renderTransferAgents();
         const select = document.getElementById('agentSelect');
         const activeValue = select.value;
         const keys = Object.keys(storeAgents);
@@ -386,6 +434,154 @@
             AsuforLoader.fail('Session expirée ou invalide. Reconnexion nécessaire.');
         }
     });
+
+    // ─── v105 : transfert d'un compteur à un autre agent (président uniquement) ───
+    // Écrit seulement les champs de l'agent (agent_id, nom, téléphone, siège), le QUARTIER du nouvel
+    // agent et une trace agent_transfert. Un compteur à la fois : aucun transfert en masse par erreur.
+    // Les règles refusent le changement d'agent_id à tout autre rôle que le président.
+    const canTransfer = session.role === 'président';
+    const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
+    let compteurs = null, compteursLoading = null, selectedKey = null;
+    const trSearch = document.getElementById('trSearch'), trResults = document.getElementById('trResults');
+    const trSelected = document.getElementById('trSelected'), trAgent = document.getElementById('trAgent');
+    const trSubmit = document.getElementById('trSubmit'), trMsg = document.getElementById('trMsg');
+    const trShowMsg = (text, isError) => { trMsg.textContent = text; trMsg.className = isError ? 'msg-error' : 'msg-success'; };
+    const agentName = (c) => String((c && c.agent_name) || ((storeAgents[c && c.agent_id] || {}).agent) || 'Aucun agent').trim();
+
+    function selectTab(name) {
+        const transfer = name === 'transfer';
+        document.getElementById('tab-new').setAttribute('aria-selected', String(!transfer));
+        document.getElementById('tab-transfer').setAttribute('aria-selected', String(transfer));
+        document.getElementById('pane-new').hidden = transfer;
+        document.getElementById('pane-transfer').hidden = !transfer;
+        if (transfer) { loadCompteurs(); trSearch.focus(); }
+    }
+    if (canTransfer) {
+        document.getElementById('tabs').hidden = false;
+        document.getElementById('tab-new').addEventListener('click', () => selectTab('new'));
+        document.getElementById('tab-transfer').addEventListener('click', () => selectTab('transfer'));
+    }
+
+    function loadCompteurs(force) {
+        if (compteurs && !force) return Promise.resolve(compteurs);
+        if (compteursLoading) return compteursLoading;
+        trResults.innerHTML = '<p class="tr-note">Chargement des compteurs…</p>';
+        compteursLoading = sget(ref(db, P.compteurs)).then(snap => {
+            compteurs = snap.val() || {};
+            compteursLoading = null;
+            renderResults();
+            return compteurs;
+        }, err => {
+            compteursLoading = null;
+            trResults.innerHTML = '';
+            trShowMsg('Impossible de charger les compteurs (' + (err.code || 'réseau') + ').', true);
+        });
+        return compteursLoading;
+    }
+
+    function renderResults() {
+        if (!compteurs) return;
+        const q = trSearch.value.trim().toLowerCase();
+        if (!q) { trResults.innerHTML = ''; return; }
+        const hits = Object.entries(compteurs).filter(([, c]) => c && (String(c.name || '').toLowerCase().includes(q) || String(c.numero_compteur || '') === q.replace(/^n°\s*/, '')))
+            .sort((a, b) => String(a[1].name || '').localeCompare(String(b[1].name || ''), 'fr')).slice(0, 8);
+        trResults.innerHTML = hits.length
+            ? hits.map(([k, c]) => `<button type="button" class="tr-result" role="listitem" data-key="${esc(k)}"><span>${esc(c.name || 'Client')} · n°${esc(c.numero_compteur || '—')}</span><small>${esc(agentName(c))}</small></button>`).join('')
+            : '<p class="tr-note">Aucun compteur trouvé.</p>';
+    }
+    trSearch.addEventListener('input', () => { if (compteurs) renderResults(); else loadCompteurs(); });
+    trResults.addEventListener('click', e => {
+        const b = e.target.closest('.tr-result');
+        if (b) selectCompteur(b.dataset.key);
+    });
+
+    function renderTransferAgents() {
+        if (!trAgent) return;
+        const c = compteurs && selectedKey ? compteurs[selectedKey] : null;
+        if (!c) { trAgent.innerHTML = `<option value="">Choisissez d'abord le compteur</option>`; trAgent.disabled = true; updatePreview(); return; }
+        const keep = trAgent.value;
+        const list = Object.entries(storeAgents).filter(([id, a]) => id !== c.agent_id && a && a.agent)
+            .sort((a, b) => String(a[1].agent).localeCompare(String(b[1].agent), 'fr'));
+        trAgent.innerHTML = '<option value="">' + (list.length ? 'Choisir le nouvel agent' : 'Aucun autre agent') + '</option>' +
+            list.map(([id, a]) => `<option value="${esc(id)}">${esc(String(a.agent).toUpperCase())}${a.zone ? ' – ' + esc(a.zone) : ''}</option>`).join('');
+        trAgent.disabled = !list.length;
+        if (keep && list.some(([id]) => id === keep)) trAgent.value = keep;
+        updatePreview();
+    }
+
+    function selectCompteur(key) {
+        selectedKey = key;
+        trResults.innerHTML = '';
+        trShowMsg('');
+        const c = compteurs[key];
+        trSearch.value = (c.name || '') + ' · n°' + (c.numero_compteur || '');
+        renderTransferAgents();
+    }
+
+    // Compteur déjà transféré avant v105 (quartier non mis à jour) : proposer d'aligner son quartier
+    // sur celui de son agent actuel. Seulement pour un compteur transféré, jamais pour les autres.
+    const trFixZone = document.getElementById('trFixZone');
+    function staleZone(c) {
+        const z = c && c.agent_transfert && String((storeAgents[c.agent_id] || {}).zone || '').trim();
+        return z && z !== String(c.zone || '').trim() ? z : null;
+    }
+    trFixZone.addEventListener('click', async () => {
+        const key = selectedKey, c = compteurs && compteurs[key], z = staleZone(c);
+        if (!z || !confirm(`Mettre à jour le quartier du compteur n°${c.numero_compteur || '—'} : ${c.zone || '—'} → ${z} ?`)) return;
+        trFixZone.disabled = true; trShowMsg('');
+        try {
+            const base = `${P.compteurs}/${key}`;
+            await update(ref(db), { [`${base}/zone`]: z, [`${base}/agent_transfert/zone_avant`]: c.zone || null });
+            c.zone = z; c.agent_transfert.zone_avant = c.agent_transfert.zone_avant || null;
+            trShowMsg(`✅ Quartier mis à jour : ${z}.`);
+        } catch (e) { trShowMsg('Erreur : ' + (e.message || e), true); }
+        trFixZone.disabled = false;
+        updatePreview();
+    });
+
+    function updatePreview() {
+        const c = compteurs && selectedKey ? compteurs[selectedKey] : null;
+        const z = staleZone(c);
+        trFixZone.hidden = !z || !!trAgent.value;
+        if (z) trFixZone.textContent = `Mettre le quartier à jour : ${z}`;
+        trSelected.hidden = !c;
+        trSubmit.disabled = !c || !trAgent.value;
+        if (!c) { trSelected.innerHTML = ''; return; }
+        const to = storeAgents[trAgent.value];
+        const newZone = to ? (String(to.zone || '').trim() || c.zone || '—') : null;
+        trSelected.innerHTML = `<b>${esc(c.name || 'Client')} — compteur n°${esc(c.numero_compteur || '—')}</b>` +
+            `<div class="tr-row"><span>Agent actuel</span><span>${esc(agentName(c))}</span></div>` +
+            `<div class="tr-row"><span>Quartier actuel</span><span>${esc(c.zone || '—')}</span></div>` +
+            (to ? `<div class="tr-row tr-new"><span>Nouvel agent</span><span>${esc(to.agent)}</span></div><div class="tr-row tr-new"><span>Nouveau quartier</span><span>${esc(newZone)}</span></div>` : '');
+    }
+    trAgent.addEventListener('change', updatePreview);
+
+    trSubmit.addEventListener('click', async () => {
+        const key = selectedKey, c = compteurs && compteurs[key], toId = trAgent.value, to = storeAgents[toId];
+        if (!c || !to) return;
+        const newZone = String(to.zone || '').trim() || c.zone || '';
+        if (!confirm(`Transférer le compteur n°${c.numero_compteur || '—'} (${c.name || 'client'}) de ${agentName(c)} à ${to.agent} ?\n\nQuartier : ${c.zone || '—'} → ${newZone || '—'}`)) return;
+        const base = `${P.compteurs}/${key}`;
+        const updates = {
+            [`${base}/agent_id`]: toId,
+            [`${base}/agent_name`]: to.agent || '',
+            [`${base}/agent_tel`]: to.agent_tel || '',
+            [`${base}/zone`]: newZone,
+            [`${base}/agent_transfert`]: { de: c.agent_id || null, de_nom: agentName(c), zone_avant: c.zone || null, vers: toId, vers_nom: to.agent || '', par: session.role, le: new Date().toISOString() }
+        };
+        if (to.siege) updates[`${base}/siege`] = to.siege;
+        trSubmit.disabled = true; trShowMsg('');
+        try {
+            await update(ref(db), updates);
+            Object.assign(c, { agent_id: toId, agent_name: to.agent || '', agent_tel: to.agent_tel || '', zone: newZone });
+            trShowMsg(`✅ Compteur n°${c.numero_compteur || '—'} transféré à ${to.agent} (quartier ${newZone || '—'}).`);
+            selectedKey = null; trSearch.value = ''; renderTransferAgents();
+        } catch (e) {
+            trShowMsg(/permission/i.test(String(e && (e.code || e.message))) ? "Transfert refusé : seul le président peut changer l'agent d'un compteur." : 'Erreur : ' + (e.message || e), true);
+            updatePreview();
+        }
+    });
+    if (canTransfer && new URLSearchParams(location.search).get('transfert') === '1') selectTab('transfer');
 
     window.enregistrer = async function () {
         clearErrors();
