@@ -28,6 +28,12 @@ const counters = page => page.evaluate(() => ({ reads:window.__DB.reads.length, 
         await page.waitForFunction(() => document.getElementById('stats-summary')?.getAttribute('aria-busy') === 'false');
         assert.equal(await page.locator('.recap-grid, #rc-facture, #rc-arrieres, #rc-avances, #rc-ajust, #rc-problemes').count(), 0);
         const card = key => page.locator('[data-counter-id="' + key + '"]');
+        // v106 : 30 cartes d'abord, la suite au défilement (33 clients ici : c1 arrive avec le défilement).
+        assert.equal(await page.locator('#releves-list [data-counter-id]').count(), 30);
+        assert.equal(await card('c1').count(), 0);
+        await page.evaluate(() => { scrollTo(0, document.body.scrollHeight); dispatchEvent(new Event('scroll')); });
+        await card('c1').waitFor();
+        assert.equal(await page.locator('#releves-list [data-counter-id]').count(), 33);
         assert.equal(await card('c1').locator('.citem-actions select').count(), 0);
         assert.ok(await card('c1').locator('.client-action-chip').count() >= 3);
         // v105 : plus de chip « Paiements » ; « Détails » donne factures + historique des versements.

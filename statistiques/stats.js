@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-import { getDatabase, goOffline, goOnline, ref, onValue, update, get, push, set } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+import { getDatabase, goOffline, goOnline, ref, onValue, update, get, push, set, query, orderByChild, equalTo, startAt } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
 import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
 // ✅ CORRECTION : utiliser la config Firebase centralisée (firebase-config.js chargé dans stats.html)
@@ -86,7 +86,10 @@ let releveFilter = 'all';
 let isArchiveView = false;
 // Cycle ("YYYY-MM") de l'archive consultée, ou "actuel".
 let currentSelection = 'actuel';
-let displayLimit = 100;
+// v106 : cartes affichées par paquets de 30 (puis 30 de plus au défilement) — Suivi technique :
+// jusqu'à 2,2 s d'écran figé quand ~400 cartes étaient (re)construites d'un coup.
+const PAGE_SIZE = 30;
+let displayLimit = PAGE_SIZE;
 let currentFilteredData = [];
 let currentActivePath = "";
 
@@ -162,14 +165,14 @@ window.setTab = function(tabName) {
     currentTab = tabName;
     document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
     document.getElementById('tab-' + tabName).classList.add('active');
-    displayLimit = 100;
+    displayLimit = PAGE_SIZE;
     window.applyFilter();
 };
 
 // ✅ v2 : filtre secondaire Relevés / Non relevés (déplacé hors des onglets)
 window.setReleveFilter = function(value) {
     releveFilter = value;
-    displayLimit = 100;
+    displayLimit = PAGE_SIZE;
     const progressCard = document.getElementById('releves-progress-card');
     if (progressCard) progressCard.style.display = (value === 'releves' || value === 'non-releves') ? 'block' : 'none';
     window.applyFilter();
@@ -194,8 +197,9 @@ window.toggleSort = function() {
 };
 
 window.loadMore = function() {
-    displayLimit += 100;
-    renderList();
+    if (renderBusy) return;                       // paquet précédent encore en cours d'affichage
+    displayLimit += PAGE_SIZE;
+    renderList({ append: true });
 };
 
 window.scrollToTop = function() {
@@ -693,7 +697,9 @@ window.startSync = function() {
         Sync.onState(() => { if (!statisticsReady()) scheduleStatisticsRender(); });
     }
     // ✅ v7 : grand livre comptable (lecture continue ; écritures via compta.js).
-    ComptaUI.init({ db, ref, get, update, push, onValue, P, keepSubscriptionsOnResume: true, session: JSON.parse(localStorage.getItem('asufor_session') || '{}'), getUid: () => auth.currentUser && auth.currentUser.uid });
+    ComptaUI.init({ db, ref, get, update, push, onValue, P, keepSubscriptionsOnResume: true,
+        // v106 : comptabilité gardée sur le téléphone ; seuls les clients modifiés sont relus (soldes.rev).
+        localCache: window.AsuforComptaCache ? { store: window.AsuforComptaCache, query, orderByChild, equalTo, startAt } : null, session: JSON.parse(localStorage.getItem('asufor_session') || '{}'), getUid: () => auth.currentUser && auth.currentUser.uid });
     startCancelReviewBanner();
     ComptaUI.subscribe((st, mig, ready, info) => {
         ledgerReady = ready && (!info || info.status === 'ready');
@@ -1216,7 +1222,8 @@ const CardUI = (() => {
     const alert = (tone, name, html, cls = '', title = '') => `<div class="citem-alert citem-alert-${tone}${cls ? ' ' + cls : ''}"${title ? ` title="${title}"` : ''}>${icon(name)}<span>${html}</span></div>`;
     /** Détail des montants : [{ label, value, tone? }] → libellés courts au-dessus des montants. */
     const breakdown = (rows, cls = '') => `<dl class="citem-breakdown${cls ? ' ' + cls : ''}">${rows.map(r => `<div class="cb-cell${r.tone ? ' cb-' + r.tone : ''}"><dt>${r.label}</dt><dd>${r.value}</dd></div>`).join('')}</dl>`;
-    const money = n => `<span class="nw">${Number(n || 0).toLocaleString()} F</span>`;
+    const nf = new Intl.NumberFormat();             // même rendu que toLocaleString(), sans le recréer à chaque montant
+    const money = n => `<span class="nw">${nf.format(Number(n || 0))} F</span>`;
     /**
      * Volet coloré de gauche (repère principal pour les novices) : étiquette du mois + montant, dans la
      * couleur du statut. tone : late (rouge) | open (jaune) | paid (vert) | todo (gris) | error (violet) | neutral.
@@ -1225,8 +1232,15 @@ const CardUI = (() => {
     /** Statut écrit, précédé d'un point de la même couleur que le volet. */
     const status = (tone, text) => `<span class="status-pill status-dot tone-${tone}"><i class="dot" aria-hidden="true"></i><span>${text}</span></span>`;
     /** Mois de la période affichée (« Décembre » ; « Mars 2025 » pour une autre année). */
+    const chipCache = new Map();
     const monthChip = selection => {
-        const now = new Date();
+        const now = new Date(), memo = (selection || 'actuel') + '|' + now.getFullYear() + '-' + now.getMonth();
+        if (chipCache.has(memo)) return chipCache.get(memo);
+        const out = monthChipLabel(selection, now);
+        chipCache.set(memo, out);
+        return out;
+    };
+    const monthChipLabel = (selection, now) => {
         const d = selection && selection !== 'actuel' ? new Date(+selection.slice(0, 4), +selection.slice(5, 7) - 1, 1) : now;
         const label = d.toLocaleDateString('fr-FR', d.getFullYear() === now.getFullYear() ? { month: 'long' } : { month: 'short', year: 'numeric' });
         return label.charAt(0).toUpperCase() + label.slice(1);
@@ -1269,7 +1283,24 @@ function measureActionLabel(label) {
     text.style.setProperty('--marquee-distance', -distance + 'px');
     text.style.setProperty('--marquee-duration', Math.max(5, distance / 22 + 3) + 's');
 }
-const actionLabelObserver = window.ResizeObserver ? new ResizeObserver(entries => entries.forEach(entry => measureActionLabel(entry.target))) : null;
+// v106 : lectures groupées puis écritures groupées (une seule mise en page au lieu d'une par bouton),
+// et rien n'est réécrit si la mesure n'a pas changé.
+function measureActionLabels(labels) {
+    const m = labels.map(label => {
+        const text = label.firstElementChild;
+        return text && label.isConnected ? [label, text, Math.max(0, text.scrollWidth - label.clientWidth)] : null;
+    });
+    m.forEach(x => {
+        if (!x) return;
+        const [label, text, distance] = x;
+        if (label.__marquee === distance) return;
+        label.__marquee = distance;
+        label.classList.toggle('is-marquee', distance > 1);
+        text.style.setProperty('--marquee-distance', -distance + 'px');
+        text.style.setProperty('--marquee-duration', Math.max(5, distance / 22 + 3) + 's');
+    });
+}
+const actionLabelObserver = window.ResizeObserver ? new ResizeObserver(entries => measureActionLabels(entries.map(entry => entry.target))) : null;
 function syncActionLabels(list) {
     const current = new Set(list.querySelectorAll('.action-label'));
     actionLabels.forEach(label => {
@@ -1331,13 +1362,29 @@ document.getElementById('releves-list').addEventListener('click', event => {
     if (handlers[action]) handlers[action](key);
 });
 
-function renderList() {
+// v106 : rendu découpé. Les cartes sont construites par lots de RENDER_BATCH avec une pause entre deux lots
+// (l'écran reste réactif) ; « Charger plus » ajoute seulement les nouvelles cartes, sans refaire les autres.
+const RENDER_BATCH = 15;
+let renderGen = 0, renderBusy = false, renderedData = null, renderedCount = 0;
+const nextSlice = fn => setTimeout(fn, 0);
+function renderList(opts) {
     if (!statisticsReady()) { renderPendingList(); return; }
     // ✅ FIX XSS : échappement de toute valeur dynamique injectée dans innerHTML.
     const esc = escHtml;
     const listDiv = document.getElementById('releves-list');
     const previousCards = new Map([...listDiv.querySelectorAll(':scope > [data-counter-id]')].map(card => [card.dataset.counterId, card]));
-    const desiredCards = [];
+    // Ajout seul (« Charger plus ») : uniquement si la liste affichée correspond toujours aux mêmes données.
+    const append = !!(opts && opts.append) && renderedData === currentFilteredData && !renderBusy
+        && listDiv.querySelectorAll(':scope > [data-counter-id]').length === renderedCount && renderedCount <= displayLimit;
+    const gen = ++renderGen;
+    const start = append ? renderedCount : 0;
+    const wanted = new Set(append ? [...listDiv.children] : []);
+    let cursor = append ? null : listDiv.firstElementChild;
+    function placeCard(card) {
+        wanted.add(card);
+        if (card === cursor) cursor = cursor.nextElementSibling;
+        else listDiv.insertBefore(card, cursor);
+    }
     function appendCard(candidate, key) {
         candidate.dataset.counterId = key;
         compactActions(candidate, key);
@@ -1349,10 +1396,10 @@ function renderList() {
             previous.innerHTML = markup;
         }
         card.__asuforMarkup = markup;
-        desiredCards.push(card);
+        placeCard(card);
     }
     document.getElementById('item-count').innerText = `${currentFilteredData.length} élément(s) trouvé(s)`;
-    const dataToShow = currentFilteredData.slice(0, displayLimit);
+    const dataToShow = currentFilteredData.slice(start, displayLimit);
 
     // ✅ v3 : pour des utilisateurs novices, la couleur de fond redevient un
     // vrai repère pédagogique (payé=vert, impayé=rouge, anomalie=saumon —
@@ -1360,7 +1407,7 @@ function renderList() {
     // situations —, non relevé=gris), mais jamais SEULE : chaque carte porte
     // aussi un symbole/texte explicite (✓/✕/⚠/○) pour rester lisible sans
     // interpréter la couleur.
-    dataToShow.forEach(item => {
+    const renderItem = item => {
         const nIdx = parseFloat(item.new_index || 0);
         const lIdx = parseFloat(item.last_index || 0);
         const hasIndex = nIdx > 0;
@@ -1549,16 +1596,25 @@ function renderList() {
             </div>
         `;
         appendCard(div, item.key);
-    });
+    };
 
-    const wanted = new Set(desiredCards);
-    [...listDiv.children].forEach(card => { if (!wanted.has(card)) card.remove(); });
-    let cursor = listDiv.firstElementChild;
-    desiredCards.forEach(card => {
-        if (card === cursor) cursor = cursor.nextElementSibling;
-        else listDiv.insertBefore(card, cursor);
-    });
-    syncActionLabels(listDiv);
+    const data = currentFilteredData;
+    function finish() {
+        [...listDiv.children].forEach(card => { if (!wanted.has(card)) card.remove(); });
+        syncActionLabels(listDiv);
+        renderedData = data; renderedCount = start + dataToShow.length; renderBusy = false;
+        updateLoadMore();
+    }
+    renderBusy = true;
+    (function batch(from) {
+        if (gen !== renderGen) return;                  // un rendu plus récent a pris le relais
+        const end = Math.min(dataToShow.length, from + RENDER_BATCH);
+        for (let i = from; i < end; i++) renderItem(dataToShow[i]);
+        if (end < dataToShow.length) { syncActionLabels(listDiv); nextSlice(() => batch(end)); }
+        else finish();
+    })(0);
+}
+function updateLoadMore() {
     const btnLoadMore = document.getElementById('btn-load-more');
     if (currentFilteredData.length > displayLimit) {
         btnLoadMore.style.display = "block";
@@ -1726,8 +1782,10 @@ if (editModal) {
 
 function handleScroll() {
     const listElement = document.getElementById('scrollable-list');
-    const isBottomWindow = (window.innerHeight + window.scrollY) >= document.body.offsetHeight - 50;
-    const isBottomDiv = listElement && (listElement.scrollTop + listElement.clientHeight) >= listElement.scrollHeight - 50;
+    // v106 : le paquet suivant est préparé ~1,5 écran avant la fin, pour ne jamais attendre en bas de liste.
+    const ahead = Math.max(600, window.innerHeight * 1.5);
+    const isBottomWindow = (window.innerHeight + window.scrollY) >= document.body.offsetHeight - ahead;
+    const isBottomDiv = listElement && (listElement.scrollTop + listElement.clientHeight) >= listElement.scrollHeight - ahead;
     const topBtn = document.getElementById('back-to-top');
     if (window.scrollY > 300 || (listElement && listElement.scrollTop > 300)) topBtn.style.display = "block";
     else topBtn.style.display = "none";

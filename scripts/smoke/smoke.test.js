@@ -59,6 +59,7 @@ export const limitToLast = n => ({ kind: 'last', n });
 export const endBefore = key => ({ kind: 'before', key });
 export const orderByChild = k => ({ kind: 'child', k });
 export const equalTo = v => ({ kind: 'eq', v });
+export const startAt = v => ({ kind: 'from', v });
 export const query = (r, ...constraints) => ({ ...r, constraints });
 const qLabel = r => r.path + '?' + r.constraints.map(c => c.kind + ':' + (c.k != null ? c.k : c.v != null ? c.v : c.n != null ? c.n : c.key != null ? c.key : '')).join('&');
 const queried = r => {
@@ -67,6 +68,8 @@ const queried = r => {
   let keys = Object.keys(value).sort();
   const child = r.constraints.find(c => c.kind === 'child'), eq = r.constraints.find(c => c.kind === 'eq');
   if (child && eq) keys = keys.filter(k => value[k] && value[k][child.k] === eq.v);
+  const from = r.constraints.find(c => c.kind === 'from');
+  if (child && from) keys = keys.filter(k => value[k] && value[k][child.k] != null && value[k][child.k] >= from.v);
   for (const c of r.constraints) if (c.kind === 'before') keys = keys.filter(k => k < c.key);
   for (const c of r.constraints) if (c.kind === 'last') keys = keys.slice(-c.n);
   return keys.length ? Object.fromEntries(keys.map(k => [k, value[k]])) : null;
