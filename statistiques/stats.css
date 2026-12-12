@@ -205,14 +205,9 @@ body {
    l'autre une donnée à corriger. */
 .status-pill-anomaly { background: #ffedd5; color: #c2410c; border: 1px solid #fdba74; }
 
-.bg-paye   { background-color: #dcfce7 !important; border-color: #bbf7d0 !important; }
-.bg-impaye { background-color: #fee2e2 !important; border-color: #fecaca !important; }
-/* Anomalie (erreur d'index) : saumon/orangé — jamais le même rouge que "Impayé" */
-.bg-anomalie { background-color: #ffe8de !important; border: 2px solid #f97316 !important; }
-/* Non relevé : gris neutre — une action à venir, pas un problème */
-.bg-non-releve { background-color: #f1f5f9 !important; border-color: #e2e8f0 !important; }
-
-.bg-alerte-fuite { background-color: #fee2e2 !important; border: 2px solid #ef4444 !important; }
+/* v103 : plus de grands fonds colorés sur toute la carte — le statut est porté par le volet coloré de
+   gauche (étiquette du mois + montant) et par le point de couleur devant le statut écrit. */
+/* (couleur portée par le volet de gauche de chaque carte : voir « v103 » plus bas) */
 
 /* Notice de fuite (consommation > 100 m³) — prioritaire sur le statut financier */
 .leak-alert { margin-top: 8px; font-size: 0.75rem; font-weight: 700; color: var(--danger); display: flex; align-items: center; gap: 5px; }
@@ -557,3 +552,193 @@ body.customer-view-open { overflow:hidden; }
 .abo-plan-amt small { font-weight: 500; color: var(--text-sub); }
 .abo-plan i { color: #1dc8f2; font-size: .75rem; }
 .abo-note { font-size: .68rem; color: var(--text-sub); margin: 8px 0 0; }
+
+
+/* ══════════════════════════════════════════════════════════════════════════════════════════
+   v103 — Liste des clients : Material Design 3 (cartes blanches 20 dp, fond #F5F7FB, 16 dp).
+   Présentation seulement : classes, textes et identifiants d'origine conservés.
+   ══════════════════════════════════════════════════════════════════════════════════════════ */
+:root {
+    --bg: #F5F7FB;
+    --m3-surface: #ffffff;
+    --m3-surface-variant: #F5F7FB;
+    --m3-on-surface: #1a1c22;
+    --m3-on-surface-variant: #5b6270;
+    --m3-outline: #d5dbe6;
+    --m3-outline-variant: #e6e9f0;
+    --m3-primary: #0052fe;
+    --m3-on-primary: #ffffff;
+    --m3-primary-tonal: #e3ebff;
+    --m3-on-primary-tonal: #0040c4;
+    --m3-error: #c4271b;
+    --m3-error-container: #fdecea;
+    --m3-success: #1b7a3a;
+    --m3-success-container: #e6f5ea;
+    --m3-warning: #a15c00;
+    --m3-warning-container: #fff4de;
+    --m3-on-warning-container: #6b3d00;
+    --m3-font: Roboto, 'Google Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    --m3-ease: cubic-bezier(.2, 0, 0, 1);
+}
+body { background: var(--bg); }
+#releves-list { font-family: var(--m3-font); -webkit-font-smoothing: antialiased; }
+.ms { width: 18px; height: 18px; flex: none; fill: currentColor; }
+.nw { white-space: nowrap; }
+
+/* Carte : volet de couleur à gauche (mois + montant), contenu à droite, actions en bas. */
+#releves-list .item {
+    position: relative; display: grid; grid-template-columns: minmax(104px, 30%) minmax(0, 1fr); gap: 0; min-width: 0; max-width: 100%;
+    margin: 0 0 12px; padding: 0; overflow: hidden; border: 0 !important; border-radius: 20px;
+    background: var(--m3-surface) !important; color: var(--m3-on-surface);
+    box-shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 8%);
+    transition: box-shadow .2s var(--m3-ease);
+}
+@media (hover: hover) { #releves-list .item:hover { box-shadow: 0 1px 3px rgb(16 24 40 / 10%), 0 4px 8px 2px rgb(16 24 40 / 6%); } }
+#releves-list .citem-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px 12px; }
+#releves-list .citem-actions { grid-column: 1 / -1; padding: 8px 12px 10px !important; margin: 0 !important; border-top: 1px solid var(--m3-outline-variant); }
+#releves-list .citem-pending { display: flex; padding: 16px; }
+
+/* Couleurs des statuts (repère principal pour les novices) */
+#releves-list .tone-late    { --tone: #dc2626; --tone-ink: #b42318; --tone-bg: #fef2f2; --tone-line: #fbd5d1; }
+#releves-list .tone-open    { --tone: #f5b100; --tone-ink: #9a6700; --tone-bg: #fffbeb; --tone-line: #fde9a8; }
+#releves-list .tone-paid    { --tone: #16a34a; --tone-ink: #157f3c; --tone-bg: #f0fdf4; --tone-line: #c8ebd3; }
+#releves-list .tone-todo    { --tone: #64748b; --tone-ink: #475569; --tone-bg: #f4f6f9; --tone-line: #e2e6ec; }
+#releves-list .tone-error   { --tone: #7c3aed; --tone-ink: #6d28d9; --tone-bg: #f6f2ff; --tone-line: #e2d6fb; }
+#releves-list .tone-neutral { --tone: #94a3b8; --tone-ink: #64748b; --tone-bg: #f4f6f9; --tone-line: #e2e6ec; }
+
+/* Volet coloré : étiquette du mois (fond plein), puis montant dans la même couleur */
+#releves-list .citem-pane {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; padding: 14px 10px 12px 12px;
+    background: var(--tone-bg); border-right: 1px solid var(--tone-line);
+}
+#releves-list .citem-chip {
+    max-width: 100%; padding: 2px 7px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: #fff; background: var(--tone); font: 600 .78125rem/1.25rem var(--m3-font); letter-spacing: 0;
+}
+#releves-list .tone-open .citem-chip { color: #3d2a00; }
+#releves-list .citem-amt, #releves-list .citem-pane-big {
+    max-width: 100%; color: var(--tone-ink); font: 700 1.25rem/1.5rem var(--m3-font); font-variant-numeric: tabular-nums;
+    letter-spacing: -.01em; overflow-wrap: anywhere;
+}
+#releves-list .citem-pane-icon { display: inline-flex; }
+#releves-list .citem-pane-icon .ms { width: 28px; height: 28px; color: var(--tone); }
+#releves-list .citem-amt-label { margin-top: -4px; color: var(--tone-ink); opacity: .85; font: 500 .6875rem/1rem var(--m3-font); letter-spacing: .03em; }
+
+/* Contenu : nom, puis statut écrit précédé d'un point de couleur */
+#releves-list .citem-main { display: block; }
+#releves-list .citem-name {
+    min-width: 0; color: var(--m3-on-surface); font: 600 1rem/1.375rem var(--m3-font); letter-spacing: .005em;
+    overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere;
+}
+#releves-list .status-dot {
+    display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; height: auto; margin-top: -2px; padding: 0;
+    background: none; border: 0; color: var(--tone-ink); font: 600 .875rem/1.25rem var(--m3-font); white-space: normal;
+}
+#releves-list .status-dot .dot { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 3px var(--tone-line); }
+#releves-list .badge-releve { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; vertical-align: middle; font-size: .7rem; }
+#releves-list .badge-releve .ms { width: 14px; height: 14px; }
+
+/* Informations du compteur : une ligne compacte, chaque élément d'un bloc */
+#releves-list .citem-sub { display: flex; flex-wrap: wrap; gap: 4px 16px; min-width: 0; color: var(--m3-on-surface-variant); font: 400 .8125rem/1.25rem var(--m3-font); }
+#releves-list .citem-sub > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+#releves-list .citem-sub .ms { width: 16px; height: 16px; color: #8a92a3; }
+#releves-list .citem-sub b { color: var(--m3-on-surface); font-weight: 600; }
+#releves-list .citem-sub-text { min-width: 0; overflow-wrap: anywhere; }
+
+/* Détail des montants : mois · arriérés · versement non affecté */
+#releves-list .citem-breakdown {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 4px 8px; margin: 0; padding: 8px 10px;
+    border-radius: 12px; background: var(--m3-surface-variant);
+}
+#releves-list .cb-cell { min-width: 0; }
+#releves-list .cb-cell dt { color: var(--m3-on-surface-variant); font: 500 .6875rem/1rem var(--m3-font); letter-spacing: .03em; }
+#releves-list .cb-cell dd { margin: 0; color: var(--m3-on-surface); font: 600 .875rem/1.25rem var(--m3-font); font-variant-numeric: tabular-nums; }
+#releves-list .cb-danger dd { color: var(--m3-error); }
+#releves-list .cb-warn dd { color: var(--m3-warning); }
+#releves-list .cb-paid dd { color: var(--m3-success); }
+#releves-list .citem-paid { background: #f1f9f3; }
+
+/* Alertes compactes (compteur hors service, consommation inhabituelle, arriérés à relever…) */
+#releves-list .citem-alert {
+    display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding: 6px 10px; border-radius: 10px;
+    font: 500 .8125rem/1.125rem var(--m3-font); white-space: normal;
+}
+#releves-list .citem-alert > span { min-width: 0; overflow-wrap: anywhere; }
+#releves-list .citem-alert .ms { width: 16px; height: 16px; }
+#releves-list .citem-alert-warn { color: var(--m3-on-warning-container); background: var(--m3-warning-container); }
+#releves-list .citem-alert-warn .ms { color: var(--m3-warning); }
+#releves-list .citem-alert-danger { color: #8c1d18; background: var(--m3-error-container); }
+#releves-list .citem-alert-danger .ms { color: var(--m3-error); }
+#releves-list .citem-alert b { font-weight: 700; }
+#releves-list .stats-pending-note { margin: 0; }
+#releves-list .audit-trail { display: inline-flex; align-items: center; gap: 4px; margin: 0; color: #8a92a3; font: 400 .75rem/1rem var(--m3-font); font-style: normal; }
+#releves-list .audit-trail .ms { width: 14px; height: 14px; }
+#releves-list .archive-lock { display: inline-flex; align-items: center; color: var(--m3-on-surface-variant); }
+
+/* Actions : principale (Encaisser / Relever, bleu plein), secondaire (Paiements, tonal),
+   tertiaire (Détails, Modifier, contour). Même ligne balayable, cibles de 44 px. */
+#releves-list .citem-actions { gap: 8px; }
+#releves-list .citem-actions .client-action-chip {
+    gap: 6px; min-height: 44px; padding: 0 14px 0 12px; border: 1px solid transparent; border-radius: 22px;
+    background: transparent; box-shadow: none; font: 500 .875rem/1.25rem var(--m3-font); letter-spacing: .01em;
+    transition: background-color .2s var(--m3-ease), box-shadow .2s var(--m3-ease), border-color .2s var(--m3-ease);
+}
+#releves-list .citem-actions .client-action-chip .ms { width: 18px; height: 18px; }
+#releves-list .citem-actions .client-action-chip[data-action="collect"],
+#releves-list .bg-non-releve .citem-actions .client-action-chip[data-action="edit"],
+#releves-list .bg-anomalie .citem-actions .client-action-chip[data-action="edit"] {
+    color: var(--m3-on-primary); background: var(--m3-primary); border-color: var(--m3-primary);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 14%), 0 1px 3px 1px rgb(0 82 254 / 18%);
+}
+#releves-list .citem-actions .client-action-chip[data-action="payments"] { color: var(--m3-on-primary-tonal); background: var(--m3-primary-tonal); border-color: var(--m3-primary-tonal); }
+#releves-list .citem-actions .client-action-chip[data-action="details"],
+#releves-list .citem-actions .client-action-chip[data-action="edit"] { color: #3d4451; background: transparent; border-color: var(--m3-outline); }
+#releves-list .citem-actions .client-action-chip[data-action="call"] { color: var(--m3-success); background: transparent; border-color: #a9d8b8; }
+#releves-list .citem-actions .client-action-chip[data-action="cancel"],
+#releves-list .citem-actions .client-action-chip[data-action="unpay"] { color: var(--m3-error); background: transparent; border-color: #f1b8b3; }
+@media (hover: hover) {
+    #releves-list .citem-actions .client-action-chip:hover:not(:disabled) { transform: none; box-shadow: 0 1px 2px rgb(0 0 0 / 12%), 0 1px 3px 1px rgb(0 0 0 / 6%); filter: brightness(.97); }
+}
+#releves-list .citem-actions .client-action-chip:active:not(:disabled) { transform: scale(.98); box-shadow: none; filter: brightness(.94); }
+#releves-list .citem-actions .client-action-chip:disabled { opacity: .38; box-shadow: none; }
+
+/* Chargement (cartes provisoires) */
+#releves-list .citem-pending .citem-sub { gap: 4px; }
+
+/* Téléphones étroits (≤ 440 px) : seule l'action principale garde son icône, pour que
+   Encaisser · Paiements · Détails tiennent sur la ligne (les actions suivantes restent balayables). */
+@media (max-width: 440px) {
+    #releves-list .citem-actions .client-action-chip:not([data-action="collect"]):not([data-action="edit"]) .ms,
+    #releves-list .bg-paye .citem-actions .client-action-chip[data-action="edit"] .ms,
+    #releves-list .bg-impaye .citem-actions .client-action-chip[data-action="edit"] .ms { display: none; }
+    #releves-list .citem-actions .client-action-chip:not([data-action="collect"]) { padding: 0 14px; }
+}
+@media (max-width: 400px) {
+    #releves-list .citem-actions .client-action-chip { gap: 4px; padding: 0 12px 0 10px; }
+    #releves-list .citem-actions .client-action-chip:not([data-action="collect"]) { padding: 0 12px; }
+}
+/* Téléphones courants (≤ 400 px) : volet plus étroit, contenu plus large */
+@media (max-width: 400px) {
+    #releves-list .item { grid-template-columns: 100px minmax(0, 1fr); }
+    #releves-list .citem-body { padding: 12px 14px 10px; gap: 6px; }
+    #releves-list .citem-sub { column-gap: 12px; }
+}
+/* Petits écrans (≤ 359 px) : un peu plus dense, rien de coupé */
+@media (max-width: 359px) {
+    #releves-list .item { grid-template-columns: 92px minmax(0, 1fr); border-radius: 16px; }
+    #releves-list .citem-pane { padding: 12px 8px 10px 10px; }
+    #releves-list .citem-body { padding: 12px 12px 10px; }
+    #releves-list .citem-amt, #releves-list .citem-pane-big { font-size: 1.0625rem; }
+    #releves-list .citem-actions .client-action-chip { padding: 0 10px; gap: 4px; font-size: .8125rem; }
+}
+/* Tablettes : un peu d'air en plus */
+@media (min-width: 600px) {
+    #releves-list .item { grid-template-columns: 176px minmax(0, 1fr); }
+    #releves-list .citem-pane { padding: 16px; }
+    #releves-list .citem-body { padding: 16px 20px 12px; }
+    #releves-list .citem-actions { padding: 8px 16px 10px !important; }
+    #releves-list .citem-amt, #releves-list .citem-pane-big { font-size: 1.5rem; line-height: 2rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+    #releves-list .item, #releves-list .citem-actions .client-action-chip { transition: none; }
+}
