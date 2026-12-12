@@ -283,7 +283,7 @@
 
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-    import { getDatabase, goOffline, goOnline, ref, push, update, onValue, onChildAdded, onChildChanged, onChildRemoved, get, runTransaction } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+    import { getDatabase, goOffline, goOnline, ref, push, update, onValue, get, runTransaction } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
     import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
     // ✅ Vérification d'accès
@@ -306,14 +306,16 @@
 
     // ✅ Repli du siège pour les agents legacy sans champ `siege`, dérivé du forage
     // réel (Asufor/{forageKey}/config.siege) plutôt que "DIANDIOLY" en dur.
-    let forageSiege = 'SATIGUE EAU';
+    // v109 : seuls config/siege et config/nom sont lus (pas tout le nœud config), et gardés sur le téléphone.
+    const siegeCacheKey = 'siege:' + P.config;
+    let forageSiege = (window.AsuforCache && window.AsuforCache.read(siegeCacheKey)) || 'SATIGUE EAU';
     async function loadForageSiege() {
         try {
-            const cfgSnap = await sget(ref(db, P.config));
-            const cfg = cfgSnap.exists() ? cfgSnap.val() : {};
-            forageSiege = (cfg.siege || cfg.nom || 'SATIGUE EAU').toUpperCase();
+            const [siege, nom] = await Promise.all([sget(ref(db, P.config + '/siege')), sget(ref(db, P.config + '/nom'))]);
+            forageSiege = String(siege.val() || nom.val() || 'SATIGUE EAU').toUpperCase();
+            if (window.AsuforCache) window.AsuforCache.write(siegeCacheKey, forageSiege);
             return true;
-        } catch (_) { return false; /* garde le repli générique */ }
+        } catch (_) { return false; /* garde la valeur connue */ }
     }
 
     const msgEl  = document.getElementById('msg');
@@ -382,57 +384,44 @@
     // ✅ Rafraîchissement CIBLÉ : une fois la liste chargée, un agent
     // ajouté/modifié/supprimé ne renvoie et ne retraite plus que CET agent
     // (au lieu de renvoyer toute la liste au moindre changement).
-    async function loadAgents() {
+    // v109 : une seule écoute (onValue) — un seul téléchargement, puis les seules modifications. Avant :
+    // get() puis trois écoutes enfant, soit la liste des agents téléchargée DEUX fois à chaque ouverture.
+    function showCachedAgents() {
+        if (Object.keys(storeAgents).length) return true;
         const cached = window.AsuforCache ? window.AsuforCache.read(agentsCacheKey) : null;
-        if (cached && typeof cached === 'object') {
-            storeAgents = cached;
-            renderAgentOptions();
-            if (window.AsuforLoader) AsuforLoader.hide();
-        } else {
-            if (window.AsuforLoader) AsuforLoader.update('Chargement des agents…');
-        }
-
-        const agentsRef = ref(db, P.agents);
-        let ok = true;
-        try {
-            const snap = await sget(agentsRef);
-            storeAgents = snap.val() || {};
-            if (window.AsuforCache) window.AsuforCache.write(agentsCacheKey, storeAgents);
-            renderAgentOptions();
-            if (window.AsuforLoader) AsuforLoader.hide();
-        } catch (err) {
-            ok = false;
-            console.error('Firebase db_agents :', err.code, err.message);
-            if (!cached && window.AsuforLoader) {
-                AsuforLoader.fail('Impossible de charger les agents (' + (err.code || 'réseau') + '). Vérifiez la connexion.', {
-                    retry: loadAgents
+        if (!cached || typeof cached !== 'object' || !Object.keys(cached).length) return false;
+        storeAgents = cached;
+        renderAgentOptions();
+        if (window.AsuforLoader) AsuforLoader.hide();
+        return true;
+    }
+    function loadAgents() {
+        const hadCopy = showCachedAgents();
+        if (!hadCopy && window.AsuforLoader) AsuforLoader.update('Chargement des agents…');
+        return new Promise((resolve) => {
+            let settled = false;
+            const done = (ok) => { if (!settled) { settled = true; resolve(ok); } };
+            let unsub = () => {};
+            try {
+                unsub = onValue(ref(db, P.agents), (snap) => {
+                    storeAgents = snap.val() || {};
+                    if (window.AsuforCache) window.AsuforCache.write(agentsCacheKey, storeAgents);
+                    renderAgentOptions();
+                    if (window.AsuforLoader) AsuforLoader.hide();
+                    done(true);
+                }, (err) => {
+                    console.error('Firebase db_agents :', err.code, err.message);
+                    if (!Object.keys(storeAgents).length && window.AsuforLoader) {
+                        AsuforLoader.fail('Impossible de charger les agents (' + (err.code || 'réseau') + '). Vérifiez la connexion.', { retry: loadAgents });
+                    }
+                    done(false);
                 });
-            }
-            // pas de « return » : les listeners ci-dessous sont attachés quand même et se remplissent au retour du réseau
-        }
-
-        // Listeners sous clé unique : chaque (ré)attachement détache d'abord l'ancien (aucun doublon / zombie).
-        const unsubs = [
-            onChildAdded(agentsRef, (snap) => {
-                if (Object.prototype.hasOwnProperty.call(storeAgents, snap.key)) return;
-                storeAgents[snap.key] = snap.val();
-                if (window.AsuforCache) window.AsuforCache.write(agentsCacheKey, storeAgents);
-                renderAgentOptions();
-                if (window.AsuforLoader) AsuforLoader.hide();
-            }),
-            onChildChanged(agentsRef, (snap) => {
-                storeAgents[snap.key] = snap.val();
-                if (window.AsuforCache) window.AsuforCache.write(agentsCacheKey, storeAgents);
-                renderAgentOptions();
-            }),
-            onChildRemoved(agentsRef, (snap) => {
-                delete storeAgents[snap.key];
-                if (window.AsuforCache) window.AsuforCache.write(agentsCacheKey, storeAgents);
-                renderAgentOptions();
-            })
-        ];
-        if (window.AsuforSync) window.AsuforSync.track('counter:agents', () => unsubs.forEach(u => u()));
-        return ok;
+            } catch (err) { done(false); }
+            // Écoute sous clé unique : un nouvel appel (reprise) détache d'abord l'ancienne (aucun doublon).
+            if (window.AsuforSync) window.AsuforSync.track('counter:agents', unsub);
+            // La reprise ne reste jamais suspendue : sans réponse, l'écoute continue et se remplira au retour du réseau.
+            setTimeout(() => done(Object.keys(storeAgents).length > 0), 15000);
+        });
     }
 
     // On attend la confirmation du jeton Firebase avant toute lecture.
@@ -478,19 +467,34 @@
         document.getElementById('tab-transfer').addEventListener('click', () => selectTab('transfer'));
     }
 
+    // v109 : la liste s'affiche tout de suite depuis la copie du téléphone (la même que Statistiques), puis la
+    // version du serveur la remplace. Tant qu'elle n'est pas arrivée, le transfert reste grisé : l'agent et le
+    // quartier « actuels » affichés et enregistrés dans la trace viennent toujours des données à jour.
+    const compteursCacheKey = 'releves:' + P.compteurs;
+    let compteursFresh = false;
     function loadCompteurs(force) {
-        if (compteurs && !force) return Promise.resolve(compteurs);
+        if (compteurs && compteursFresh && !force) return Promise.resolve(compteurs);
         if (compteursLoading) return compteursLoading;
-        trResults.innerHTML = '<p class="tr-note">Chargement des compteurs…</p>';
+        if (!compteurs) {
+            const cached = window.AsuforCache ? window.AsuforCache.read(compteursCacheKey) : null;
+            if (cached && typeof cached === 'object' && Object.keys(cached).length) { compteurs = cached; renderResults(); }
+            else trResults.innerHTML = '<p class="tr-note">Chargement des compteurs…</p>';
+        }
+        updatePreview();
         compteursLoading = sget(ref(db, P.compteurs)).then(snap => {
             compteurs = snap.val() || {};
+            compteursFresh = true;
             compteursLoading = null;
+            if (window.AsuforCache) window.AsuforCache.write(compteursCacheKey, compteurs);
+            if (selectedKey && !compteurs[selectedKey]) selectedKey = null;
             renderResults();
+            renderTransferAgents();
             return compteurs;
         }, err => {
             compteursLoading = null;
-            trResults.innerHTML = '';
-            trShowMsg('Impossible de charger les compteurs (' + (err.code || 'réseau') + ').', true);
+            if (!compteurs) trResults.innerHTML = '';
+            trShowMsg('Impossible de charger les compteurs (' + (err.code || 'réseau') + ').' + (compteurs ? ' Liste du téléphone affichée ; le transfert attend la connexion.' : ''), true);
+            updatePreview();
         });
         return compteursLoading;
     }
@@ -561,6 +565,7 @@
             const base = `${P.compteurs}/${key}`;
             await update(ref(db), { [`${base}/zone`]: z, [`${base}/agent_transfert/zone_avant`]: c.zone || null });
             c.zone = z; c.agent_transfert.zone_avant = c.agent_transfert.zone_avant || null;
+            if (window.AsuforCache) window.AsuforCache.write(compteursCacheKey, compteurs);
             trShowMsg(`✅ Quartier mis à jour : ${z}.`);
         } catch (e) { trShowMsg('Erreur : ' + (e.message || e), true); }
         trFixZone.disabled = false;
@@ -570,10 +575,11 @@
     function updatePreview() {
         const c = compteurs && selectedKey ? compteurs[selectedKey] : null;
         const z = staleZone(c);
-        trFixZone.hidden = !z || !!trAgent.value;
+        trFixZone.hidden = !z || !!trAgent.value || !compteursFresh;
         if (z) trFixZone.textContent = `Mettre le quartier à jour : ${z}`;
         trSelected.hidden = !c;
-        trSubmit.disabled = !c || !trAgent.value;
+        trSubmit.disabled = !c || !trAgent.value || !compteursFresh;
+        trSubmit.textContent = c && trAgent.value && !compteursFresh ? 'VÉRIFICATION DE LA LISTE…' : 'TRANSFÉRER';
         if (!c) { trSelected.innerHTML = ''; return; }
         const to = storeAgents[trAgent.value];
         const newZone = to ? (String(to.zone || '').trim() || c.zone || '—') : null;
@@ -602,6 +608,7 @@
         try {
             await update(ref(db), updates);
             Object.assign(c, { agent_id: toId, agent_name: to.agent || '', agent_tel: to.agent_tel || '', zone: newZone });
+            if (window.AsuforCache) window.AsuforCache.write(compteursCacheKey, compteurs);
             trShowMsg(`✅ Compteur n°${c.numero_compteur || '—'} transféré à ${to.agent} (quartier ${newZone || '—'}).`);
             selectedKey = null; renderResults(); renderTransferAgents();
         } catch (e) {
@@ -610,6 +617,9 @@
         }
     });
     if (canTransfer && new URLSearchParams(location.search).get('transfert') === '1') selectTab('transfer');
+    // v109 : agents de la copie du téléphone affichés immédiatement, sans attendre la connexion sécurisée
+    // (l'enregistrement, lui, attend toujours le jeton Firebase).
+    showCachedAgents();
 
     window.enregistrer = async function () {
         clearErrors();
