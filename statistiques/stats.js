@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-import { getDatabase, goOffline, goOnline, ref, onValue, update, get, push, set } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+import { getDatabase, goOffline, goOnline, ref, onValue, update, get, push, set, query, orderByChild, equalTo, startAt } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
 import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
 // ✅ CORRECTION : utiliser la config Firebase centralisée (firebase-config.js chargé dans stats.html)
@@ -86,7 +86,10 @@ let releveFilter = 'all';
 let isArchiveView = false;
 // Cycle ("YYYY-MM") de l'archive consultée, ou "actuel".
 let currentSelection = 'actuel';
-let displayLimit = 100;
+// v106 : cartes affichées par paquets de 30 (puis 30 de plus au défilement) — Suivi technique :
+// jusqu'à 2,2 s d'écran figé quand ~400 cartes étaient (re)construites d'un coup.
+const PAGE_SIZE = 30;
+let displayLimit = PAGE_SIZE;
 let currentFilteredData = [];
 let currentActivePath = "";
 
@@ -162,14 +165,14 @@ window.setTab = function(tabName) {
     currentTab = tabName;
     document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
     document.getElementById('tab-' + tabName).classList.add('active');
-    displayLimit = 100;
+    displayLimit = PAGE_SIZE;
     window.applyFilter();
 };
 
 // ✅ v2 : filtre secondaire Relevés / Non relevés (déplacé hors des onglets)
 window.setReleveFilter = function(value) {
     releveFilter = value;
-    displayLimit = 100;
+    displayLimit = PAGE_SIZE;
     const progressCard = document.getElementById('releves-progress-card');
     if (progressCard) progressCard.style.display = (value === 'releves' || value === 'non-releves') ? 'block' : 'none';
     window.applyFilter();
@@ -194,8 +197,9 @@ window.toggleSort = function() {
 };
 
 window.loadMore = function() {
-    displayLimit += 100;
-    renderList();
+    if (renderBusy) return;                       // paquet précédent encore en cours d'affichage
+    displayLimit += PAGE_SIZE;
+    renderList({ append: true });
 };
 
 window.scrollToTop = function() {
@@ -693,7 +697,9 @@ window.startSync = function() {
         Sync.onState(() => { if (!statisticsReady()) scheduleStatisticsRender(); });
     }
     // ✅ v7 : grand livre comptable (lecture continue ; écritures via compta.js).
-    ComptaUI.init({ db, ref, get, update, push, onValue, P, keepSubscriptionsOnResume: true, session: JSON.parse(localStorage.getItem('asufor_session') || '{}'), getUid: () => auth.currentUser && auth.currentUser.uid });
+    ComptaUI.init({ db, ref, get, update, push, onValue, P, keepSubscriptionsOnResume: true,
+        // v106 : comptabilité gardée sur le téléphone ; seuls les clients modifiés sont relus (soldes.rev).
+        localCache: window.AsuforComptaCache ? { store: window.AsuforComptaCache, query, orderByChild, equalTo, startAt } : null, session: JSON.parse(localStorage.getItem('asufor_session') || '{}'), getUid: () => auth.currentUser && auth.currentUser.uid });
     startCancelReviewBanner();
     ComptaUI.subscribe((st, mig, ready, info) => {
         ledgerReady = ready && (!info || info.status === 'ready');
@@ -1100,59 +1106,6 @@ function periodFigures(sel, items, ids, S, ledger) {
     return { facture, previsionnel: sel === 'actuel', encaisse, arrieres: !backupsLoaded && sel === 'actuel' ? null : arrieres, avances: 0, ajustements: 0, problemes, historique: sel !== 'actuel' };
 }
 
-// ─── v104 : transfert d'un compteur d'un agent à un autre (président) ───
-// N'écrit que les champs de l'agent sur le(s) compteur(s) (agent_id, nom, téléphone) + une trace
-// agent_transfert ; aucun index, montant ni paiement n'est touché. L'application de relevé suit
-// agent_id en direct : le compteur quitte la tournée de l'ancien agent et rejoint celle du nouveau.
-window.transfererCompteur = function(key) {
-    if (!isPresident()) { showToast("⛔ Seul le président peut transférer un compteur.", true); return; }
-    if (isArchiveView) { showToast("Revenez aux données actuelles pour transférer un compteur.", true); return; }
-    const item = storeReleves[key];
-    if (!item) { showToast("Compteur introuvable.", true); return; }
-    const esc = escHtml;
-    const fromId = item.agent_id || '';
-    const fromName = String(item.agent_name || (storeAgents[fromId] || {}).agent || 'Aucun agent').trim();
-    const agents = Object.entries(storeAgents || {}).filter(([id, a]) => id !== fromId && a && a.agent)
-        .sort((a, b) => String(a[1].agent).localeCompare(String(b[1].agent), 'fr'));
-    if (!agents.length) { showToast("Aucun autre agent : créez d'abord l'agent qui reprendra ce compteur.", true); return; }
-    const others = fromId ? Object.keys(storeReleves).filter(k => k !== key && storeReleves[k] && storeReleves[k].agent_id === fromId) : [];
-    const m = ComptaUI.modal(`<h3>Transférer le compteur</h3>
-        <p class="cui-sub">${esc(item.name || 'Client')} — compteur n°${esc(item.numero_compteur || '—')}</p>
-        <div class="cui-due"><span>Agent actuel</span><b>${esc(fromName)}</b></div>
-        <label for="tr-agent">Nouvel agent</label>
-        <select id="tr-agent"><option value="">Choisir un agent</option>${agents.map(([id, a]) => `<option value="${esc(id)}">${esc(String(a.agent).toUpperCase())}${a.zone ? ' – ' + esc(a.zone) : ''}</option>`).join('')}</select>
-        ${others.length ? `<label style="display:flex;gap:8px;align-items:center;font-weight:500"><input type="checkbox" id="tr-all" style="width:auto"> Transférer aussi les ${others.length} autre${others.length > 1 ? 's' : ''} compteur${others.length > 1 ? 's' : ''} de ${esc(fromName)}</label>` : ''}
-        <p class="cui-sub" style="margin-top:10px">Les index, factures et paiements ne changent pas. Le nouvel agent verra le compteur dans sa tournée dès sa prochaine connexion.</p>
-        <div class="cui-err" id="tr-err" role="alert"></div>
-        <div class="cui-act"><button type="button" class="cui-ghost" id="tr-no">Retour</button><button type="button" class="cui-primary" id="tr-yes">Transférer</button></div>`);
-    m.q('#tr-no').addEventListener('click', m.close);
-    m.q('#tr-yes').addEventListener('click', () => {
-        const toId = m.q('#tr-agent').value;
-        if (!toId) { m.q('#tr-err').textContent = 'Choisissez le nouvel agent.'; return; }
-        const to = storeAgents[toId] || {};
-        const keys = [key].concat(m.q('#tr-all') && m.q('#tr-all').checked ? others : []);
-        const now = new Date().toISOString();
-        const updates = {};
-        keys.forEach(k => {
-            const base = `${P.compteurs}/${k}`;
-            updates[`${base}/agent_id`] = toId;
-            updates[`${base}/agent_name`] = to.agent || '';
-            updates[`${base}/agent_tel`] = to.agent_tel || '';
-            updates[`${base}/agent_transfert`] = { de: fromId || null, de_nom: fromName, vers: toId, vers_nom: to.agent || '', par: currentUser, le: now };
-        });
-        const btn = m.q('#tr-yes'); btn.disabled = true; m.q('#tr-err').textContent = '';
-        update(ref(db), updates).then(() => {
-            keys.forEach(k => { if (storeReleves[k]) Object.assign(storeReleves[k], { agent_id: toId, agent_name: to.agent || '', agent_tel: to.agent_tel || '' }); });
-            m.close();
-            showToast(`✅ ${keys.length > 1 ? keys.length + ' compteurs transférés' : 'Compteur transféré'} à ${to.agent || 'l\'agent'}.`);
-            window.applyFilter();
-        }, err => {
-            btn.disabled = false;
-            m.q('#tr-err').textContent = /permission/i.test(String(err && (err.code || err.message))) ? "Transfert refusé : seul le président peut changer l'agent d'un compteur." : 'Erreur : ' + (err.message || err);
-        });
-    });
-};
-
 // ─── v104 : avis au président — paiements annulés par le trésorier, à vérifier ───
 let cancelReviewStop = null;
 function startCancelReviewBanner() {
@@ -1240,7 +1193,6 @@ function updateRelevesProgress() {
 const CardUI = (() => {
     // Material Symbols (Rounded), en SVG en ligne : affichés même hors ligne, sans police à télécharger.
     const PATHS = {
-        swap: 'M6.99 11L3 15l3.99 4v-3H14v-2H6.99v-3zM21 9l-3.99-4v3H10v2h7.01v3L21 9z',
         place: 'M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z',
         meter: 'M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z',
         drop: 'M12 2.7l5.66 5.65a8 8 0 1 1-11.32 0z',
@@ -1270,7 +1222,8 @@ const CardUI = (() => {
     const alert = (tone, name, html, cls = '', title = '') => `<div class="citem-alert citem-alert-${tone}${cls ? ' ' + cls : ''}"${title ? ` title="${title}"` : ''}>${icon(name)}<span>${html}</span></div>`;
     /** Détail des montants : [{ label, value, tone? }] → libellés courts au-dessus des montants. */
     const breakdown = (rows, cls = '') => `<dl class="citem-breakdown${cls ? ' ' + cls : ''}">${rows.map(r => `<div class="cb-cell${r.tone ? ' cb-' + r.tone : ''}"><dt>${r.label}</dt><dd>${r.value}</dd></div>`).join('')}</dl>`;
-    const money = n => `<span class="nw">${Number(n || 0).toLocaleString()} F</span>`;
+    const nf = new Intl.NumberFormat();             // même rendu que toLocaleString(), sans le recréer à chaque montant
+    const money = n => `<span class="nw">${nf.format(Number(n || 0))} F</span>`;
     /**
      * Volet coloré de gauche (repère principal pour les novices) : étiquette du mois + montant, dans la
      * couleur du statut. tone : late (rouge) | open (jaune) | paid (vert) | todo (gris) | error (violet) | neutral.
@@ -1279,8 +1232,15 @@ const CardUI = (() => {
     /** Statut écrit, précédé d'un point de la même couleur que le volet. */
     const status = (tone, text) => `<span class="status-pill status-dot tone-${tone}"><i class="dot" aria-hidden="true"></i><span>${text}</span></span>`;
     /** Mois de la période affichée (« Décembre » ; « Mars 2025 » pour une autre année). */
+    const chipCache = new Map();
     const monthChip = selection => {
-        const now = new Date();
+        const now = new Date(), memo = (selection || 'actuel') + '|' + now.getFullYear() + '-' + now.getMonth();
+        if (chipCache.has(memo)) return chipCache.get(memo);
+        const out = monthChipLabel(selection, now);
+        chipCache.set(memo, out);
+        return out;
+    };
+    const monthChipLabel = (selection, now) => {
         const d = selection && selection !== 'actuel' ? new Date(+selection.slice(0, 4), +selection.slice(5, 7) - 1, 1) : now;
         const label = d.toLocaleDateString('fr-FR', d.getFullYear() === now.getFullYear() ? { month: 'long' } : { month: 'short', year: 'numeric' });
         return label.charAt(0).toUpperCase() + label.slice(1);
@@ -1297,7 +1257,6 @@ function comptaButtons(item, due) {
     const ready = ledgerReady && (!isArchiveView || backupsLoaded) && ComptaUI.isMigrated();
     const lock = ready ? '' : `disabled title="${ComptaUI.isMigrated() ? 'Chargement de la comptabilité…' : 'Migration comptable requise'}" style="opacity:.55;cursor:wait"`;
     const pay = canPay ? `<button class="btn-paye btn-sec" onclick="encaisser('${item.key}')" ${lock}>${CardUI.icon('cash')}<span>Encaisser</span></button>` : '';
-    const rel = `<button class="btn-edit btn-ghost" onclick="openReleve('${item.key}')" title="Paiements : suivi des versements">${CardUI.icon('receipt')}<span>Paiements</span></button>`;
     // ✅ v8 : correction d'un paiement saisi par erreur — réservé au président, visible seulement si
     // ce client a au moins un paiement valide. Toute la logique (contre-écriture, FIFO, audit) est
     // dans Compta.buildPaymentCancelOps ; ce bouton ne fait qu'ouvrir la fenêtre de confirmation.
@@ -1309,15 +1268,10 @@ function comptaButtons(item, due) {
     // « Non payé » par le président : la dette réapparaît dans le grand livre (facture tracée).
     const canUnpay = isArchiveView && ComptaUI.isPresident() && item.estSolde && item.factureStatut !== 'annulee';
     const unpay = canUnpay ? `<button class="btn-unpay" onclick="marquerNonPaye('${item.key}')" ${lock} title="Remettre ce mois en « non payé » (président)">${CardUI.icon('undo')}<span>Non payé</span></button>` : '';
-    const details = `<button class="btn-edit btn-ghost" onclick="openDetails('${item.key}')" title="Charger les factures archivées de ce client">${CardUI.icon('list')}<span>Détails</span></button>`;
-    return pay + rel + details + cancel + unpay + transferButton(item);
-}
-
-// ✅ v104 : transfert d'un compteur à un autre agent — président, données actuelles uniquement
-// (les archives gardent l'agent du mois concerné).
-function transferButton(item) {
-    if (!isPresident() || isArchiveView) return '';
-    return `<button class="btn-transfer" onclick="transfererCompteur('${item.key}')" title="Confier ce compteur à un autre agent">${CardUI.icon('swap')}<span>Transférer</span></button>`;
+    const details = `<button class="btn-edit btn-ghost" onclick="openDetails('${item.key}')" title="Détails : factures archivées et historique des versements">${CardUI.icon('list')}<span>Détails</span></button>`;
+    // v105 : plus de bouton « Paiements » sur la carte — « Encaisser » ajoute un versement et « Détails »
+    // donne tout le suivi (factures archivées + historique des versements, avec annulation).
+    return pay + details + cancel + unpay;
 }
 
 const actionLabels = new Set();
@@ -1329,7 +1283,24 @@ function measureActionLabel(label) {
     text.style.setProperty('--marquee-distance', -distance + 'px');
     text.style.setProperty('--marquee-duration', Math.max(5, distance / 22 + 3) + 's');
 }
-const actionLabelObserver = window.ResizeObserver ? new ResizeObserver(entries => entries.forEach(entry => measureActionLabel(entry.target))) : null;
+// v106 : lectures groupées puis écritures groupées (une seule mise en page au lieu d'une par bouton),
+// et rien n'est réécrit si la mesure n'a pas changé.
+function measureActionLabels(labels) {
+    const m = labels.map(label => {
+        const text = label.firstElementChild;
+        return text && label.isConnected ? [label, text, Math.max(0, text.scrollWidth - label.clientWidth)] : null;
+    });
+    m.forEach(x => {
+        if (!x) return;
+        const [label, text, distance] = x;
+        if (label.__marquee === distance) return;
+        label.__marquee = distance;
+        label.classList.toggle('is-marquee', distance > 1);
+        text.style.setProperty('--marquee-distance', -distance + 'px');
+        text.style.setProperty('--marquee-duration', Math.max(5, distance / 22 + 3) + 's');
+    });
+}
+const actionLabelObserver = window.ResizeObserver ? new ResizeObserver(entries => measureActionLabels(entries.map(entry => entry.target))) : null;
 function syncActionLabels(list) {
     const current = new Set(list.querySelectorAll('.action-label'));
     actionLabels.forEach(label => {
@@ -1347,7 +1318,7 @@ if (!actionLabelObserver) window.addEventListener('resize', () => actionLabels.f
 function compactActions(card, key) {
     const actions = card.querySelector('.citem-actions');
     if (!actions) return;
-    const names = { openEditModal: 'edit', encaisser: 'collect', openReleve: 'payments', openDetails: 'details', annulerEncaissement: 'cancel', marquerNonPaye: 'unpay', transfererCompteur: 'transfer' };
+    const names = { openEditModal: 'edit', encaisser: 'collect', openReleve: 'payments', openDetails: 'details', annulerEncaissement: 'cancel', marquerNonPaye: 'unpay' };
     const chips = [];
     actions.querySelectorAll('button, a').forEach(source => {
         const handler = (source.getAttribute('onclick') || '').match(/^([a-zA-Z]+)\(/);
@@ -1387,17 +1358,33 @@ document.getElementById('releves-list').addEventListener('click', event => {
     const chip = event.target.closest('[data-client-actions]');
     if (!chip || chip.disabled || !storeReleves[chip.dataset.clientActions]) return;
     const action = chip.dataset.action, key = chip.dataset.clientActions;
-    const handlers = { edit: window.openEditModal, collect: window.encaisser, payments: window.openReleve, details: window.openDetails, cancel: window.annulerEncaissement, unpay: window.marquerNonPaye, transfer: window.transfererCompteur };
+    const handlers = { edit: window.openEditModal, collect: window.encaisser, payments: window.openReleve, details: window.openDetails, cancel: window.annulerEncaissement, unpay: window.marquerNonPaye };
     if (handlers[action]) handlers[action](key);
 });
 
-function renderList() {
+// v106 : rendu découpé. Les cartes sont construites par lots de RENDER_BATCH avec une pause entre deux lots
+// (l'écran reste réactif) ; « Charger plus » ajoute seulement les nouvelles cartes, sans refaire les autres.
+const RENDER_BATCH = 15;
+let renderGen = 0, renderBusy = false, renderedData = null, renderedCount = 0;
+const nextSlice = fn => setTimeout(fn, 0);
+function renderList(opts) {
     if (!statisticsReady()) { renderPendingList(); return; }
     // ✅ FIX XSS : échappement de toute valeur dynamique injectée dans innerHTML.
     const esc = escHtml;
     const listDiv = document.getElementById('releves-list');
     const previousCards = new Map([...listDiv.querySelectorAll(':scope > [data-counter-id]')].map(card => [card.dataset.counterId, card]));
-    const desiredCards = [];
+    // Ajout seul (« Charger plus ») : uniquement si la liste affichée correspond toujours aux mêmes données.
+    const append = !!(opts && opts.append) && renderedData === currentFilteredData && !renderBusy
+        && listDiv.querySelectorAll(':scope > [data-counter-id]').length === renderedCount && renderedCount <= displayLimit;
+    const gen = ++renderGen;
+    const start = append ? renderedCount : 0;
+    const wanted = new Set(append ? [...listDiv.children] : []);
+    let cursor = append ? null : listDiv.firstElementChild;
+    function placeCard(card) {
+        wanted.add(card);
+        if (card === cursor) cursor = cursor.nextElementSibling;
+        else listDiv.insertBefore(card, cursor);
+    }
     function appendCard(candidate, key) {
         candidate.dataset.counterId = key;
         compactActions(candidate, key);
@@ -1409,10 +1396,10 @@ function renderList() {
             previous.innerHTML = markup;
         }
         card.__asuforMarkup = markup;
-        desiredCards.push(card);
+        placeCard(card);
     }
     document.getElementById('item-count').innerText = `${currentFilteredData.length} élément(s) trouvé(s)`;
-    const dataToShow = currentFilteredData.slice(0, displayLimit);
+    const dataToShow = currentFilteredData.slice(start, displayLimit);
 
     // ✅ v3 : pour des utilisateurs novices, la couleur de fond redevient un
     // vrai repère pédagogique (payé=vert, impayé=rouge, anomalie=saumon —
@@ -1420,7 +1407,7 @@ function renderList() {
     // situations —, non relevé=gris), mais jamais SEULE : chaque carte porte
     // aussi un symbole/texte explicite (✓/✕/⚠/○) pour rester lisible sans
     // interpréter la couleur.
-    dataToShow.forEach(item => {
+    const renderItem = item => {
         const nIdx = parseFloat(item.new_index || 0);
         const lIdx = parseFloat(item.last_index || 0);
         const hasIndex = nIdx > 0;
@@ -1512,7 +1499,7 @@ function renderList() {
                     ${CardUI.alert('warn', 'warning', "Le nouvel index est inférieur à l'ancien : ce relevé doit être corrigé.")}
                     ${noteHtml}
                 </div>
-                ${fixOrLock || transferButton(item) ? `<div class="citem-actions">${fixOrLock}${transferButton(item)}</div>` : ''}
+                ${fixOrLock ? `<div class="citem-actions">${fixOrLock}</div>` : ''}
             `;
             appendCard(div, item.key);
             return;
@@ -1609,16 +1596,25 @@ function renderList() {
             </div>
         `;
         appendCard(div, item.key);
-    });
+    };
 
-    const wanted = new Set(desiredCards);
-    [...listDiv.children].forEach(card => { if (!wanted.has(card)) card.remove(); });
-    let cursor = listDiv.firstElementChild;
-    desiredCards.forEach(card => {
-        if (card === cursor) cursor = cursor.nextElementSibling;
-        else listDiv.insertBefore(card, cursor);
-    });
-    syncActionLabels(listDiv);
+    const data = currentFilteredData;
+    function finish() {
+        [...listDiv.children].forEach(card => { if (!wanted.has(card)) card.remove(); });
+        syncActionLabels(listDiv);
+        renderedData = data; renderedCount = start + dataToShow.length; renderBusy = false;
+        updateLoadMore();
+    }
+    renderBusy = true;
+    (function batch(from) {
+        if (gen !== renderGen) return;                  // un rendu plus récent a pris le relais
+        const end = Math.min(dataToShow.length, from + RENDER_BATCH);
+        for (let i = from; i < end; i++) renderItem(dataToShow[i]);
+        if (end < dataToShow.length) { syncActionLabels(listDiv); nextSlice(() => batch(end)); }
+        else finish();
+    })(0);
+}
+function updateLoadMore() {
     const btnLoadMore = document.getElementById('btn-load-more');
     if (currentFilteredData.length > displayLimit) {
         btnLoadMore.style.display = "block";
@@ -1786,8 +1782,10 @@ if (editModal) {
 
 function handleScroll() {
     const listElement = document.getElementById('scrollable-list');
-    const isBottomWindow = (window.innerHeight + window.scrollY) >= document.body.offsetHeight - 50;
-    const isBottomDiv = listElement && (listElement.scrollTop + listElement.clientHeight) >= listElement.scrollHeight - 50;
+    // v106 : le paquet suivant est préparé ~1,5 écran avant la fin, pour ne jamais attendre en bas de liste.
+    const ahead = Math.max(600, window.innerHeight * 1.5);
+    const isBottomWindow = (window.innerHeight + window.scrollY) >= document.body.offsetHeight - ahead;
+    const isBottomDiv = listElement && (listElement.scrollTop + listElement.clientHeight) >= listElement.scrollHeight - ahead;
     const topBtn = document.getElementById('back-to-top');
     if (window.scrollY > 300 || (listElement && listElement.scrollTop > 300)) topBtn.style.display = "block";
     else topBtn.style.display = "none";

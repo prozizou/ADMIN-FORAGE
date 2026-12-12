@@ -31,6 +31,9 @@
     var migration = null;        // migration_comptable/v1 (ou null)
     var listeners = [];
     var ready = false;           // grand livre entièrement chargé
+    // v106 — copie locale (page Statistiques) : { store, query, orderByChild, equalTo, startAt }
+    var localCache = null;
+    var delta = null;            // copie locale chargée : mise à jour ciblée des seuls clients modifiés
 
     function esc(s) {
         return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]; });
@@ -59,6 +62,8 @@
         customerFactures = o.customerFactures || null;
         customer = o.customer && o.customer.id && o.customer.query && o.customer.orderByChild && o.customer.equalTo ? o.customer : null;
         customerFull = false;
+        var lc = o.localCache;
+        localCache = lc && lc.store && lc.query && lc.orderByChild && lc.equalTo && lc.startAt ? lc : null;
         keepSubscriptionsOnResume = !!o.keepSubscriptionsOnResume;
         ensureStyle();
         return paths;
@@ -106,9 +111,10 @@
      * un autre client (donnée incohérente) : seule la lecture complète donne alors le même résultat qu'avant.
      * @returns {string|null} raison de l'écart
      */
-    function scopeMismatch(S) {
+    function scopeMismatch(S) { return accountMismatch(S, customer.id); }
+    function accountMismatch(S, cid) {
         try {
-            var cid = customer.id, acc = C.computeAccount(S, cid), c = C.soldeCache(acc), s = (S.soldes || {})[cid] || {};
+            var acc = C.computeAccount(S, cid), c = C.soldeCache(acc), s = (S.soldes || {})[cid] || {};
             var r0 = function (v) { return Math.round(Number(v) || 0); };
             var bad = ['solde', 'arrieres', 'avance', 'total_facture', 'total_paye'].filter(function (k) { return r0(s[k]) !== r0(c[k]); });
             if (bad.length) return 'solde (' + bad.join(', ') + ')';
@@ -137,6 +143,7 @@
     }
     /** Relit l'état comptable (celui du client en lecture limitée) et la migration depuis Firebase. */
     function reload() {
+        if (delta) return reloadDelta();
         var wasScoped = scoped();
         return readAll().then(function (r) {
             // Avant une écriture, l'état frais du client est contrôlé lui aussi : un écart passe en lecture complète.
@@ -173,6 +180,7 @@
                 if (why) { fallBackToFull(why); return; }
             }
             ready = true; scheduleSizeReport();
+            scheduleSave();
         }
         lastInfo = computeInfo();
         listeners.forEach(function (f) { try { f(state, migration, ready, lastInfo); } catch (e) { console.error(e); } });
@@ -258,7 +266,11 @@
         };
         try {
             var onSnapshot = function (snap) { setNode(n, snap); fire(); };
-            if (n === 'factures' && customerFactures) un = customerFactures.watch(onSnapshot, onErr, function () { live.got[n] = false; ready = false; fire(); });
+            // Copie locale : factures, paiements, affectations et ajustements viennent de la copie + lectures
+            // ciblées ; seuls les soldes (≈ 8 % du volume) sont écoutés en entier, ils signalent les clients modifiés.
+            if (delta && DELTA_NODES[n]) { live.got[n] = true; live.failed[n] = false; return; }
+            if (delta && n === 'soldes') un = fb.onValue(fb.ref(fb.db, paths.soldes), onSoldesDelta, onErr);
+            else if (n === 'factures' && customerFactures) un = customerFactures.watch(onSnapshot, onErr, function () { live.got[n] = false; ready = false; fire(); });
             else if (scoped()) un = attachScoped(n, onSnapshot, onErr);
             else un = fb.onValue(fb.ref(fb.db, nodePath(n)), onSnapshot, onErr);
         } catch (e) { onErr(e); return; }
@@ -321,9 +333,150 @@
                 });
                 var last = Math.max.apply(null, NODES.map(function (n) { return live.firstAt[n] || live.start; })) - live.start;
                 root.AsuforMonitor.log('Taille comptabilité : ' + fmtKo(total) + ' — ' + parts.join(' · '),
-                    { path: 'compta' + (scoped() ? ' (client seulement)' : customerFactures ? ' (factures du client seulement)' : ''), dur: last });
+                    { path: 'compta' + (scoped() ? ' (client seulement)' : customerFactures ? ' (factures du client seulement)' : delta ? ' (copie locale)' : ''), dur: last });
             } catch (_) { /* jamais bloquant */ }
         }, 2000);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // v106 — Copie locale de la comptabilité (page Statistiques)
+    // ─────────────────────────────────────────────────────────────
+    // Chaque opération comptable (compta.js) incrémente soldes/{client}.rev — les règles l'exigent — :
+    // un rev différent de celui de la copie désigne exactement les clients à relire. Seule la résolution
+    // technique d'un problème (secrétaire) modifie une facture sans toucher au solde : elle est captée par
+    // l'écoute des factures modifiées récemment (updated_at). Un client relu est contrôlé (calcul = solde
+    // enregistré) ; au moindre écart, ou si trop de clients ont changé (clôture), relecture complète.
+    var DELTA_NODES = { factures: 1, paiements: 1, affectations: 1, ajustements: 1 };
+    var DELTA_MAX_CLIENTS = 40;
+    var CACHE_FORMAT = 1;
+    function useLocalCache() { return !!localCache && !customer && !customerFactures; }
+    function cacheKey() { return 'compta:' + paths.factures.replace(/\/factures$/, ''); }
+    function monitorLog(msg, path, dur) { try { if (root.AsuforMonitor) root.AsuforMonitor.log(msg, { path: path || 'compta (copie locale)', dur: dur }); } catch (_) {} }
+
+    function loadLocal() {
+        return Promise.resolve().then(function () { return localCache.store.load(cacheKey()); }).then(function (c) {
+            if (!c || c.v !== CACHE_FORMAT || !c.S || !c.savedAt || !live.on) return;
+            live.S = { factures: c.S.factures || {}, paiements: c.S.paiements || {}, affectations: c.S.affectations || {}, ajustements: c.S.ajustements || {}, soldes: c.S.soldes || {} };
+            migration = c.migration || null;
+            // Marge de 24 h sur « modifié depuis » : horloges des téléphones pas toujours à l'heure.
+            delta = { since: new Date(Date.parse(c.savedAt) - 864e5).toISOString(), pending: null, busy: false, waiters: [], t0: Date.now(), reported: false, recentFailed: false };
+            var now = Date.now();
+            NODES.forEach(function (n) { live.got[n] = true; live.failed[n] = false; live.firstAt[n] = now; });
+            fire();                                   // montants affichés tout de suite (copie locale)
+        }).catch(function () { delta = null; });
+    }
+    function scheduleSave() {
+        if (!useLocalCache() || !ready) return;
+        clearTimeout(live.saveT);
+        live.saveT = setTimeout(function () {
+            if (!ready || !live.S) return;
+            var S = live.S;
+            localCache.store.save(cacheKey(), {
+                v: CACHE_FORMAT, savedAt: new Date().toISOString(), migration: migration,
+                S: { factures: S.factures, paiements: S.paiements, affectations: S.affectations, ajustements: S.ajustements, soldes: S.soldes }
+            });
+        }, (root.__ASUFOR_SYNC && root.__ASUFOR_SYNC.cacheSave != null) ? root.__ASUFOR_SYNC.cacheSave : 3000);
+    }
+    function deltaGet(r) { var y = Sync(); return y ? y.safeGet(fb.get, r, hydrateOpts()) : fb.get(r); }
+    function clientQuery(n, cid) { return localCache.query(fb.ref(fb.db, paths[n]), localCache.orderByChild('compteur_id'), localCache.equalTo(cid)); }
+    /** Tous les enregistrements d'UN client (index compteur_id) et les affectations de ses paiements. */
+    function readClient(cid) {
+        return Promise.all([deltaGet(clientQuery('factures', cid)), deltaGet(clientQuery('paiements', cid)), deltaGet(clientQuery('ajustements', cid))]).then(function (r) {
+            var pays = r[1].val() || {};
+            return readAffectations(pays, deltaGet).then(function (a) {
+                return { factures: r[0].val() || {}, paiements: pays, ajustements: r[2].val() || {}, affectations: a.val() || {} };
+            });
+        });
+    }
+    function mapLimit(list, n, fn) {
+        var out = new Array(list.length), next = 0;
+        function worker() { if (next >= list.length) return Promise.resolve(); var i = next++; return fn(list[i]).then(function (v) { out[i] = v; return worker(); }); }
+        var ws = [];
+        for (var i = 0; i < Math.min(n, list.length); i++) ws.push(worker());
+        return Promise.all(ws).then(function () { return out; });
+    }
+    /** Remplace dans la copie TOUT ce qui concerne ce client par ce qui vient d'être relu. */
+    function mergeClient(cid, sl) {
+        var S = live.S, oldPids = Object.keys(S.paiements).filter(function (pid) { return S.paiements[pid] && S.paiements[pid].compteur_id === cid; });
+        ['factures', 'paiements', 'ajustements'].forEach(function (n) {
+            var m = Object.assign({}, S[n]);
+            Object.keys(m).forEach(function (k) { if (m[k] && m[k].compteur_id === cid) delete m[k]; });
+            S[n] = Object.assign(m, sl[n]);
+        });
+        var a = Object.assign({}, S.affectations);
+        oldPids.forEach(function (pid) { delete a[pid]; });
+        S.affectations = Object.assign(a, sl.affectations);
+    }
+    function fullRefresh(why) {
+        monitorLog('Comptabilité (copie locale) : relecture complète — ' + why);
+        var names = ['factures', 'paiements', 'affectations', 'ajustements'];
+        return Promise.all(names.map(function (n) { return deltaGet(fb.ref(fb.db, nodePath(n))); })).then(function (snaps) {
+            names.forEach(function (n, i) { live.S[n] = snaps[i].val() || {}; });
+        });
+    }
+    function applySoldesDelta(next) {
+        var old = live.S.soldes || {};
+        var all = Object.keys(next).concat(Object.keys(old).filter(function (cid) { return !(cid in next); }));
+        var changed = all.filter(function (cid) { var a = old[cid], b = next[cid]; return !a || !b || Number(a.rev) !== Number(b.rev); });
+        var work;
+        if (!changed.length) work = Promise.resolve();
+        else if (changed.length > DELTA_MAX_CLIENTS) work = fullRefresh(changed.length + ' clients modifiés');
+        else work = mapLimit(changed, 4, readClient).then(function (slices) {
+            changed.forEach(function (cid, i) { mergeClient(cid, slices[i]); });
+            var S = C.readOnlyState(Object.assign({}, live.S, { soldes: next })), bad = null;
+            for (var i = 0; i < changed.length && !bad; i++) { var why = accountMismatch(S, changed[i]); if (why) bad = changed[i] + ' : ' + why; }
+            // Un solde plus récent est déjà arrivé : le prochain passage relira et contrôlera ce client.
+            if (bad && !delta.pending) return fullRefresh('écart ' + bad);
+        });
+        return work.then(function () {
+            live.S.soldes = next;
+            live.got.soldes = true; live.failed.soldes = false; live.attempts.soldes = 0;
+            fire(); scheduleSave();
+            if (!delta.reported) {
+                delta.reported = true;
+                var ms = Date.now() - delta.t0;
+                monitorLog('Comptabilité (copie locale) : ' + changed.length + ' client(s) mis à jour en ' + (ms / 1000).toFixed(1).replace('.', ',') + ' s', null, ms);
+            }
+        });
+    }
+    function onSoldesDelta(snap) {
+        if (!delta) return;
+        delta.pending = snap.val() || {};
+        pumpDelta();
+    }
+    function pumpDelta() {
+        if (!delta || delta.busy) return;
+        if (!delta.pending) { var w = delta.waiters; delta.waiters = []; w.forEach(function (f) { f(); }); return; }
+        var next = delta.pending;
+        delta.pending = null; delta.busy = true;
+        applySoldesDelta(next).then(null, function (err) {
+            console.error('[Compta] mise à jour de la copie locale :', err && (err.code || err.message));
+            live.failed.soldes = true; fire(); scheduleRetry('soldes');
+        }).then(function () { delta.busy = false; pumpDelta(); });
+    }
+    function whenDeltaIdle() {
+        return new Promise(function (resolve) { if (!delta.busy && !delta.pending) resolve(); else delta.waiters.push(resolve); });
+    }
+    /** Avant une écriture : soldes frais, clients modifiés relus, puis état à jour. */
+    function reloadDelta() {
+        return deltaGet(fb.ref(fb.db, paths.soldes)).then(function (snap) {
+            delta.pending = snap.val() || {};
+            pumpDelta();
+            return whenDeltaIdle();
+        }).then(function () { state = C.readOnlyState(live.S); return state; });
+    }
+    /** Factures modifiées sans changement de solde (résolution d'un problème) : écoute des récentes. */
+    function attachRecent() {
+        var q = localCache.query(fb.ref(fb.db, paths.factures), localCache.orderByChild('updated_at'), localCache.startAt(delta.since));
+        var un = fb.onValue(q, function (snap) {
+            delta.recentFailed = false;
+            var v = snap.val();
+            if (!v || !Object.keys(v).length) return;
+            live.S.factures = Object.assign({}, live.S.factures, v);
+            fire(); scheduleSave();
+        }, function (err) { delta.recentFailed = true; console.error('[Compta] factures récentes :', err && err.code); });
+        var y = Sync();
+        if (y) y.track('compta:factures-recentes', un); else { if (live.unsubRecent) { try { live.unsubRecent(); } catch (_) {} } live.unsubRecent = un; }
     }
 
     function subscribe(cb) {
@@ -335,14 +488,21 @@
         live.on = true;
         live.start = Date.now();
         live.S = C.emptyState();
-        NODES.forEach(attach);
         var y = Sync();
         if (y) y.onResync(function (why) {
             var force = why === 'reconnect' || why === 'pageshow-bfcache' || why === 'visible' || why === 'loader-retry' || why === 'badge';
             if (keepSubscriptionsOnResume && y._state.connected === true && lastInfo.status === 'ready' && (why === 'visible' || why === 'pageshow-bfcache')) force = false;
             return restart(force);
         });
-        armHydrate();
+        if (!useLocalCache()) { NODES.forEach(attach); armHydrate(); return; }
+        live.loadingCache = true;
+        loadLocal().then(function () {
+            live.loadingCache = false;
+            if (!live.on) return;
+            NODES.forEach(attach);
+            if (delta) attachRecent();
+            armHydrate();
+        });
     }
     /**
      * v100 : tant que la connexion est ACTIVE, une écoute sans réponse est presque toujours une écoute qui
@@ -373,8 +533,9 @@
      * reconnexion) pour éviter les listeners zombies. L'état affiché n'est jamais vidé.
      */
     function restart(force) {
-        if (!live.on) return Promise.resolve();
+        if (!live.on || live.loadingCache) return Promise.resolve();
         NODES.forEach(function (n) { if (force || live.failed[n] || !live.got[n]) attach(n); });
+        if (delta && (force || delta.recentFailed)) attachRecent();
         // Pas de lecture immédiate en plus de l'écoute relancée (double téléchargement) : filet réarmé.
         if (!ready) armHydrate();
         return Promise.resolve();

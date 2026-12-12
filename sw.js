@@ -17,7 +17,7 @@
 //    Le changement de sw.js déclenche l'installation de la nouvelle version, puis pwa.js
 //    recharge la page automatiquement (controllerchange).
 
-const CACHE_NAME = 'asufor-cache-v104';
+const CACHE_NAME = 'asufor-cache-v106';
 // SDK Firebase : URL versionnées immuables, cache conservé d'une version de l'app à l'autre.
 const SDK_CACHE = 'asufor-firebase-sdk';
 
@@ -30,6 +30,7 @@ const APP_SHELL = [
     './pwa.js',
     './billing.js',
     './compta.js',
+    './compta-cache.js',
     './compta-ui.js',
     './loader.js',
     './sync.js',

@@ -198,7 +198,9 @@ async function versement(page, amount) {
             assert.equal(await page.locator('#btn-pay').isVisible(), false);
             assert.equal(await page.locator('#statement').isVisible(), false, 'Détails ouvre seulement la consultation des factures');
             assert.equal(await page.locator('#btn-print, #btn-more, #menu').count(), 0);
-            assert.equal(await page.locator('#payments-section').isVisible(), false);
+            // v105 : « Détails » montre aussi l'historique des versements, APRÈS les factures archivées.
+            assert.equal(await page.locator('#payments-section').isVisible(), true);
+            assert.ok(await page.evaluate(() => document.getElementById('archive-panel').compareDocumentPosition(document.getElementById('payments-section')) & Node.DOCUMENT_POSITION_FOLLOWING));
             assert.equal(await page.locator('#archives-table').count(), 0, 'aucun tableau d’archives incomplet n’est affiché');
             await page.evaluate(() => { window.__DB.failShallow = false; });
             await page.click('#retry-archives');

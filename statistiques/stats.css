@@ -692,7 +692,6 @@ body { background: var(--bg); }
 }
 #releves-list .citem-actions .client-action-chip[data-action="payments"] { color: var(--m3-on-primary-tonal); background: var(--m3-primary-tonal); border-color: var(--m3-primary-tonal); }
 #releves-list .citem-actions .client-action-chip[data-action="details"],
-#releves-list .citem-actions .client-action-chip[data-action="transfer"],
 #releves-list .citem-actions .client-action-chip[data-action="edit"] { color: #3d4451; background: transparent; border-color: var(--m3-outline); }
 #releves-list .citem-actions .client-action-chip[data-action="call"] { color: var(--m3-success); background: transparent; border-color: #a9d8b8; }
 #releves-list .citem-actions .client-action-chip[data-action="cancel"],

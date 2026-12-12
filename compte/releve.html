@@ -112,7 +112,9 @@ document.getElementById('compta-migration').addEventListener('click', event => {
 document.getElementById('client-view').dataset.view = detailsView ? 'factures' : 'versements';
 document.body.dataset.view = detailsView ? 'factures' : 'versements';
 document.getElementById('statement').hidden = detailsView;
-document.getElementById('payments-section').hidden = detailsView;
+// v105 : « Détails » est la vue unique de suivi : factures archivées PUIS historique des versements
+// (le bouton « Paiements » a été retiré des cartes de la liste).
+if (detailsView) document.getElementById('client-view').appendChild(document.getElementById('payments-section'));
 if (detailsView) {
     document.querySelector('.eyebrow').textContent = 'Factures archivées';
 }
