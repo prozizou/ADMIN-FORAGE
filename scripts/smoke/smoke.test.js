@@ -520,8 +520,11 @@ async function main() {
             assert.strictEqual(await page.evaluate(() => Object.keys(window.ComptaUI.getState().paiements).length), 1);
             assert.strictEqual(await page.evaluate(() => window.Compta.amountDueNow(window.ComptaUI.getState(), 'c1', window.__DB.tree.Asufor.Asufor_a.compteurs.c1).avance), 0);
         });
-        await check('« Annuler encaissement » réservé au président : invisible pour le trésorier malgré le paiement existant', async () => {
-            assert.strictEqual(await page.$('#releves-list [data-action="cancel"]'), null);
+        await check('v104 : « Annuler encaissement » aussi pour le trésorier (le président sera avisé)', async () => {
+            const n = await page.$$eval('#releves-list [data-counter-id="c1"] [data-action="cancel"]', bs => bs.length);
+            assert.strictEqual(n, 1);
+            const t = await page.$eval('#releves-list [data-counter-id="c1"] [data-action="cancel"]', b => b.title);
+            assert.match(t, /président sera avisé/);
         });
         await check('écriture refusée (droits / concurrence) : message clair, rien d\'écrit', async () => {
             await page.evaluate(() => { window.__DB.denyWrites = true; });
@@ -770,9 +773,18 @@ async function main() {
         const { page } = await newPage(browser, 'trésorier', JSON.parse(JSON.stringify(afterPayment)));
         await page.goto(base + '/compte/releve.html?c=c1');
         await page.waitForSelector('#timeline .ev', { timeout: 8000 });
-        await check('trésorier : aucun menu supprimé ni commande d’annulation réservée au président', async () => {
-            assert.strictEqual(await page.locator('#btn-print, #btn-more, #btn-adj, [data-cancel]').count(), 0);
+        await check('trésorier : aucun menu supprimé ; annulation possible (v104), motif demandé', async () => {
+            assert.strictEqual(await page.locator('#btn-print, #btn-more, #btn-adj').count(), 0);
             assert.strictEqual(await page.locator('#t-paye').count(),0);
+            const cancel = page.locator('[data-cancel]');
+            assert.strictEqual(await cancel.count(), 1);
+            const pid = await cancel.getAttribute('data-cancel');
+            await cancel.click();
+            await page.locator('.cui-box .cui-sub', { hasText: 'Le président sera avisé' }).waitFor();
+            await page.fill('#mot', 'Versement saisi deux fois');
+            await page.click('#ok');
+            await page.waitForFunction(id => window.__DB.tree.Asufor.Asufor_a.annulations_paiement?.[id]?.statut === 'a_verifier', pid, { timeout: 8000 });
+            assert.strictEqual(await page.evaluate(id => window.__DB.tree.Asufor.Asufor_a.paiements[id].statut, pid), 'annule');
         });
         await page.context().close();
     }

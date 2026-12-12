@@ -692,6 +692,7 @@ body { background: var(--bg); }
 }
 #releves-list .citem-actions .client-action-chip[data-action="payments"] { color: var(--m3-on-primary-tonal); background: var(--m3-primary-tonal); border-color: var(--m3-primary-tonal); }
 #releves-list .citem-actions .client-action-chip[data-action="details"],
+#releves-list .citem-actions .client-action-chip[data-action="transfer"],
 #releves-list .citem-actions .client-action-chip[data-action="edit"] { color: #3d4451; background: transparent; border-color: var(--m3-outline); }
 #releves-list .citem-actions .client-action-chip[data-action="call"] { color: var(--m3-success); background: transparent; border-color: #a9d8b8; }
 #releves-list .citem-actions .client-action-chip[data-action="cancel"],
@@ -742,3 +743,10 @@ body { background: var(--bg); }
 @media (prefers-reduced-motion: reduce) {
     #releves-list .item, #releves-list .citem-actions .client-action-chip { transition: none; }
 }
+
+/* v104 : avis au président — paiements annulés par le trésorier, à vérifier */
+.cancel-review-banner { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 12px 14px; border-radius: 16px;
+    background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; font-size: .9rem; line-height: 1.35; }
+.cancel-review-banner .ms { width: 22px; height: 22px; flex: none; fill: currentColor; }
+.cancel-review-banner span { flex: 1; min-width: 0; }
+.cancel-review-banner button { flex: none; min-height: 44px; padding: 0 16px; border: 0; border-radius: 999px; background: #c2410c; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }

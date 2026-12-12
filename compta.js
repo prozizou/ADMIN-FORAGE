@@ -105,7 +105,8 @@
         return {
             factures: base + '/factures', paiements: base + '/paiements', affectations: base + '/affectations',
             ajustements: base + '/ajustements', soldes: base + '/soldes', audit: base + '/audit_comptable',
-            migration: base + '/migration_comptable', compteurs: base + '/compteurs', backup: base + '/backup'
+            migration: base + '/migration_comptable', compteurs: base + '/compteurs', backup: base + '/backup',
+            annulations: base + '/annulations_paiement'
         };
     }
 
@@ -538,8 +539,68 @@
         });
         tx.allocate(p.compteur_id);
         tx.audit(newId, 'PAIEMENT_ANNULE', 'paiement', o.paiementId, p.compteur_id, { montant: r0(p.montant), motif: np.motif_annulation });
+        // Annulation par le trésorier : avis au président (annulations_paiement/{pid}, « a_verifier »),
+        // écrit dans la MÊME opération ; le président confirme ou rétablit (buildCancelReviewOps).
+        if (o.signaler) {
+            tx.set(o.paths.annulations + '/' + o.paiementId, {
+                paiement_id: o.paiementId, compteur_id: p.compteur_id, montant: r0(p.montant),
+                numero_recu: p.numero_recu || null, date_paiement: p.date_paiement || null, client: p.client || o.client || null,
+                encaisse_par_nom: p.encaisse_par_nom || null, motif: np.motif_annulation,
+                annule_par: np.annule_par, annule_par_nom: np.annule_par_nom, role: tx.user.role || null,
+                annule_le: o.now, statut: 'a_verifier'
+            });
+        }
         releveStatusUpdates(tx, p.compteur_id, o.releve);
         return { updates: tx.finish(), apres: computeAccount(tx.S, p.compteur_id) };
+    }
+
+    /** Identifiant du paiement qui rétablit un paiement annulé (unique : un seul rétablissement possible). */
+    function restoredPaymentId(pid) { return pid + '_r'; }
+
+    /**
+     * Décision du président sur une annulation faite par le trésorier (avis « a_verifier ») :
+     *  • o.decision = 'confirme' : l'annulation est maintenue ;
+     *  • o.decision = 'restaure' : le paiement est RÉTABLI à l'identique (montant, date, mode, reçu, encaisseur)
+     *    sous un nouvel identifiant {pid}_r, puis ré-affecté FIFO. Rien n'est supprimé ni réécrit :
+     *    le paiement annulé reste annulé (historique complet), audit PAIEMENT_RESTAURE.
+     */
+    function buildCancelReviewOps(S, o) {
+        S = normState(S);
+        assert(o.decision === 'confirme' || o.decision === 'restaure', 'Décision invalide.');
+        var avis = o.avis || {};
+        assert(avis.statut === 'a_verifier', 'Cette annulation a déjà été traitée.');
+        var p = S.paiements[o.paiementId];
+        assert(p, 'Paiement introuvable.');
+        assert(p.statut === 'annule', "Ce paiement n'est pas annulé.");
+        var newId = makeIdGen(o.newId, 'ev');
+        var tx = new Tx(S, o.paths, o.now, o.user);
+        var base = o.paths.annulations + '/' + o.paiementId;
+        var rid = null;
+        if (o.decision === 'restaure') {
+            rid = restoredPaymentId(o.paiementId);
+            assert(!S.paiements[rid], 'Ce paiement a déjà été rétabli.');
+            var pay = {};
+            Object.keys(p).forEach(function (k) {
+                if (['statut', 'annule_par', 'annule_par_nom', 'annule_le', 'motif_annulation', 'paiement_id', 'created_at'].indexOf(k) === -1) pay[k] = clone(p[k]);
+            });
+            Object.assign(pay, {
+                paiement_id: rid, statut: 'valide', created_at: o.now, restaure_de: o.paiementId,
+                restaure_par: tx.user.uid || 'inconnu', restaure_par_nom: tx.user.nom || null
+            });
+            tx.S.paiements[rid] = pay;
+            tx.set(o.paths.paiements + '/' + rid, pay);
+            tx.allocate(p.compteur_id);
+            tx.audit(newId, 'PAIEMENT_RESTAURE', 'paiement', rid, p.compteur_id, { montant: r0(p.montant), restaure_de: o.paiementId, numero_recu: p.numero_recu || null });
+            releveStatusUpdates(tx, p.compteur_id, o.releve);
+        } else {
+            tx.audit(newId, 'ANNULATION_CONFIRMEE', 'paiement', o.paiementId, p.compteur_id, { montant: r0(p.montant) });
+        }
+        tx.set(base + '/statut', o.decision);
+        tx.set(base + '/traite_par', tx.user.uid || 'inconnu');
+        tx.set(base + '/traite_par_nom', tx.user.nom || null);
+        tx.set(base + '/traite_le', o.now);
+        if (rid) tx.set(base + '/paiement_restaure', rid);
+        return { updates: tx.finish(), paiementId: rid, apres: computeAccount(tx.S, p.compteur_id) };
     }
 
     function checkAdjustment(S, j) {
@@ -918,6 +979,7 @@
         factureState: factureState, computeAccount: computeAccount, planAllocations: planAllocations,
         amountDueNow: amountDueNow, accountAmountDue: accountAmountDue, validateReadingPayments: validateReadingPayments, invoiceAmountDue: invoiceAmountDue, soldeCache: soldeCache,
         buildPaymentOps: buildPaymentOps, buildInvoicePaymentOps: buildInvoicePaymentOps, buildPaymentCancelOps: buildPaymentCancelOps,
+        buildCancelReviewOps: buildCancelReviewOps, restoredPaymentId: restoredPaymentId,
         buildAdjustmentOps: buildAdjustmentOps, buildAdjustmentValidationOps: buildAdjustmentValidationOps,
         buildProblemResolutionOps: buildProblemResolutionOps, buildClosureOps: buildClosureOps,
         buildMigrationOps: buildMigrationOps, buildArchiveCorrectionOps: buildArchiveCorrectionOps,

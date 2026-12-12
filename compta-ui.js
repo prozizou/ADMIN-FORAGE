@@ -544,7 +544,7 @@
     }
 
     // ─────────────────────────────────────────────────────────────
-    // Annulation d'un encaissement (correction, président uniquement)
+    // Annulation d'un encaissement (correction : président, ou trésorier avec avis au président)
     // ─────────────────────────────────────────────────────────────
     /**
      * @param {object} o - { compteurId, client, numero, onDone(result) }
@@ -552,7 +552,10 @@
      * Le paiement n'est jamais supprimé (statut « annule » + motif tracé, audit PAIEMENT_ANNULE).
      */
     function openPaymentCancelDialog(o) {
-        if (!isPresident()) { alert("Seul le président peut annuler un encaissement."); return; }
+        if (!canCollect()) { alert("Seuls le président et le trésorier peuvent annuler un encaissement."); return; }
+        // Trésorier : l'annulation est faite tout de suite, et le président en est avisé (il peut la maintenir
+        // ou rétablir le paiement : openCancellationReview).
+        var signaler = !isPresident();
         var S0 = getState();
         var list = Object.keys(S0.paiements || {})
             .map(function (id) { return S0.paiements[id]; })
@@ -571,6 +574,7 @@
         var m = modal(
             '<h3>Annuler un encaissement</h3>' +
             '<p class="cui-sub">' + esc(o.client || '') + (o.numero ? ' — compteur n°' + esc(o.numero) : '') + '. Le paiement n\'est jamais supprimé : il est marqué annulé, ses factures rouvrent et l\'écart est tracé.</p>' +
+            (signaler ? '<p class="cui-banner" style="margin-top:0">Le président sera avisé de cette annulation et pourra rétablir le paiement s\'il ne la valide pas.</p>' : '') +
             '<div id="cui-cancel-list">' + rows + '</div>' +
             '<label for="cui-motif">Motif de l\'annulation (obligatoire)</label>' +
             '<textarea id="cui-motif" rows="2" maxlength="300" placeholder="ex. montant saisi par erreur"></textarea>' +
@@ -590,12 +594,13 @@
             var btn = m.q('#cui-yes');
             btn.disabled = true;
             run(function (S, base) {
-                return C.buildPaymentCancelOps(S, Object.assign({}, base, { paiementId: sel.value, motif: motif, releve: o.releve }));
+                return C.buildPaymentCancelOps(S, Object.assign({}, base, { paiementId: sel.value, motif: motif, releve: o.releve, signaler: signaler, client: o.client }));
             }).then(function (r) {
                 var box = m.el.querySelector('.cui-box');
                 box.innerHTML = '<h3>✅ Paiement annulé</h3>' +
                     '<p class="cui-sub">' + fcfa(p.montant) + ' — reçu n°' + esc(p.numero_recu) + '</p>' +
                     '<p>Arriérés désormais dus : <b>' + fcfa(r.apres.arrieres) + '</b></p>' +
+                    (signaler ? '<p class="cui-sub">Le président a été avisé.</p>' : '') +
                     '<div class="cui-act"><button type="button" class="cui-primary" id="cui-close2">Fermer</button></div>';
                 box.querySelector('#cui-close2').addEventListener('click', m.close);
                 if (o.onDone) o.onDone(r);
@@ -604,6 +609,91 @@
                 m.q('#cui-err').textContent = err.message || String(err);
             });
         });
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Annulations faites par le trésorier : avis au président (v104)
+    // ─────────────────────────────────────────────────────────────
+    // « le trésorier (Nom) » : jamais d'adresse e-mail technique à l'écran.
+    function who(a) {
+        var role = a.role === 'président' ? 'le président' : 'le trésorier';
+        var nom = String(a.annule_par_nom || '').trim();
+        return nom && nom.indexOf('@') === -1 && nom.toLowerCase() !== String(a.role || '').toLowerCase() ? role + ' (' + nom + ')' : role;
+    }
+    function pendingList(val) {
+        return Object.keys(val || {}).map(function (k) { return val[k]; })
+            .filter(function (a) { return a && a.statut === 'a_verifier'; })
+            .sort(function (a, b) { return String(b.annule_le).localeCompare(String(a.annule_le)); });
+    }
+    /** Suit les annulations « à vérifier » (président) : cb(liste). Renvoie la fonction d'arrêt. */
+    function watchCancellations(cb) {
+        if (!isPresident() || !paths || !fb.onValue) return function () {};
+        return fb.onValue(fb.ref(fb.db, paths.annulations), function (snap) { cb(pendingList(snap.val())); }, function () { cb([]); });
+    }
+    /**
+     * Le président examine les annulations du trésorier : « Maintenir l'annulation » ou « Rétablir le paiement ».
+     * o = { getReleve(compteurId) → Promise<relevé courant|null>, onDone() }. Toute la logique est dans
+     * Compta.buildCancelReviewOps (rétablissement = nouveau paiement identique, jamais de réécriture).
+     */
+    function openCancellationReview(o) {
+        o = o || {};
+        if (!isPresident()) { alert('Seul le président peut traiter les annulations.'); return; }
+        var dt = function (iso) { return iso ? new Date(iso).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'; };
+        var m = modal('<h3>Annulations à vérifier</h3><p class="cui-sub">Chargement…</p>');
+        function render() {
+            return fb.get(fb.ref(fb.db, paths.annulations)).then(function (snap) {
+                var list = pendingList(snap.val());
+                var box = m.el.querySelector('.cui-box');
+                if (!list.length) {
+                    box.innerHTML = '<h3>Annulations à vérifier</h3><p class="cui-sub">Aucune annulation en attente.</p><div class="cui-act"><button type="button" class="cui-primary" data-close>Fermer</button></div>';
+                    box.querySelector('[data-close]').addEventListener('click', m.close);
+                    return;
+                }
+                box.innerHTML = '<h3>Annulations à vérifier</h3>' +
+                    '<p class="cui-sub">Le trésorier a annulé ' + (list.length > 1 ? 'ces paiements' : 'ce paiement') + '. Maintenez l\'annulation si elle est juste, sinon rétablissez le paiement : il redevient valide, à l\'identique.</p>' +
+                    list.map(function (a) {
+                        return '<div class="cui-review" data-pid="' + esc(a.paiement_id) + '" style="border:1px solid var(--border,#e2e8f0);border-radius:14px;padding:12px;margin-top:10px">' +
+                            '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b>' + esc(a.client || 'Client') + '</b><b style="color:#b42318">' + fcfa(a.montant) + '</b></div>' +
+                            '<div style="font-size:.84rem;color:var(--text-sub,#64748b);margin-top:4px">Reçu n°' + esc(a.numero_recu || '—') + ' · payé le ' + dt(a.date_paiement) + (a.encaisse_par_nom ? ' · encaissé par ' + esc(a.encaisse_par_nom) : '') + '</div>' +
+                            '<div style="font-size:.84rem;margin-top:6px">Annulé par <b>' + esc(who(a)) + '</b> le ' + dt(a.annule_le) + '</div>' +
+                            '<div style="font-size:.84rem;margin-top:4px;background:#fff7ed;border-radius:10px;padding:6px 10px">Motif : ' + esc(a.motif) + '</div>' +
+                            '<div class="cui-err" role="alert"></div>' +
+                            '<div class="cui-act" style="margin-top:8px"><button type="button" class="cui-ghost" data-decision="confirme">Maintenir l\'annulation</button>' +
+                            '<button type="button" class="cui-primary" data-decision="restaure" style="background:#15803d">Rétablir le paiement</button></div></div>';
+                    }).join('') +
+                    '<div class="cui-act"><button type="button" class="cui-ghost" data-close>Fermer</button></div>';
+                box.querySelector('[data-close]').addEventListener('click', m.close);
+                [].forEach.call(box.querySelectorAll('[data-decision]'), function (btn) {
+                    btn.addEventListener('click', function () {
+                        var card = btn.closest('.cui-review'), pid = card.getAttribute('data-pid'), decision = btn.getAttribute('data-decision');
+                        var a = list.filter(function (x) { return x.paiement_id === pid; })[0];
+                        var q = decision === 'restaure'
+                            ? 'Rétablir le paiement de ' + fcfa(a.montant) + ' (' + (a.client || '') + ') ?\n\nIl redevient valide et ses factures sont de nouveau réglées.'
+                            : 'Maintenir l\'annulation du paiement de ' + fcfa(a.montant) + ' (' + (a.client || '') + ') ?';
+                        if (!confirm(q)) return;
+                        [].forEach.call(card.querySelectorAll('button'), function (b) { b.disabled = true; });
+                        card.querySelector('.cui-err').textContent = '';
+                        Promise.resolve(decision === 'restaure' && o.getReleve ? o.getReleve(a.compteur_id) : null).catch(function () { return null; }).then(function (releve) {
+                            return run(function (S, base) {
+                                return C.buildCancelReviewOps(S, Object.assign({}, base, { paiementId: pid, avis: a, decision: decision, releve: releve }));
+                            });
+                        }).then(function () {
+                            if (o.onDone) o.onDone(decision, a);
+                            return render();
+                        }, function (err) {
+                            [].forEach.call(card.querySelectorAll('button'), function (b) { b.disabled = false; });
+                            card.querySelector('.cui-err').textContent = err.message || String(err);
+                        });
+                    });
+                });
+            }, function (err) {
+                var box = m.el.querySelector('.cui-box');
+                box.innerHTML = '<h3>Annulations à vérifier</h3><p class="cui-err">' + esc(err.message || String(err)) + '</p><div class="cui-act"><button type="button" class="cui-ghost" data-close>Fermer</button></div>';
+                box.querySelector('[data-close]').addEventListener('click', m.close);
+            });
+        }
+        render();
+        return m;
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -682,7 +772,7 @@
         init: init, reload: reload, subscribe: subscribe, run: run, retry: retry, restart: restart, getStatus: getStatus,
         getState: getState, isReady: isReady, getMigration: getMigration, isMigrated: isMigrated,
         canCollect: canCollect, isPresident: isPresident, user: user, newId: newId,
-        openPaymentDialog: openPaymentDialog, openPaymentCancelDialog: openPaymentCancelDialog, openMigrationDialog: openMigrationDialog, migrationBanner: migrationBanner,
+        openPaymentDialog: openPaymentDialog, openPaymentCancelDialog: openPaymentCancelDialog, openCancellationReview: openCancellationReview, watchCancellations: watchCancellations, openMigrationDialog: openMigrationDialog, migrationBanner: migrationBanner,
         modal: modal, fcfa: fcfa, esc: esc, cycleLabel: cycleLabel, paths: function () { return paths; }
     };
 })(typeof window !== 'undefined' ? window : this);
