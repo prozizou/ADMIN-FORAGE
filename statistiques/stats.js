@@ -233,6 +233,7 @@ async function currentReleveFor(key) {
 // l'archive affichée à l'écran) : on va le relire quand une archive est consultée.
 window.encaisser = async function(key) {
     if (!ledgerReady || (isArchiveView && !backupsLoaded)) { showToast("⏳ Comptabilité en cours de chargement : patientez un instant.", true); return; }
+    if (phoneCopy() && isOffline()) { showToast('📴 Hors connexion : reconnectez-vous pour enregistrer une opération.', true); return; }
     if (!ComptaUI.isMigrated()) { showToast("⚠️ Migration comptable requise (président) avant tout encaissement.", true); return; }
     const item = await currentReleveFor(key);
     ComptaUI.openPaymentDialog({
@@ -247,6 +248,7 @@ window.encaisser = async function(key) {
 
 window.annulerEncaissement = async function(key) {
     if (!ledgerReady || (isArchiveView && !backupsLoaded)) { showToast("⏳ Comptabilité en cours de chargement : patientez un instant.", true); return; }
+    if (phoneCopy() && isOffline()) { showToast('📴 Hors connexion : reconnectez-vous pour enregistrer une opération.', true); return; }
     const item = await currentReleveFor(key);
     ComptaUI.openPaymentCancelDialog({
         compteurId: key,
@@ -266,6 +268,7 @@ window.annulerEncaissement = async function(key) {
 window.marquerNonPaye = function(key) {
     if (!isArchiveView || !ComptaUI.isPresident()) return;
     if (!ledgerReady || (isArchiveView && !backupsLoaded)) { showToast("⏳ Comptabilité en cours de chargement : patientez un instant.", true); return; }
+    if (phoneCopy() && isOffline()) { showToast('📴 Hors connexion : reconnectez-vous pour enregistrer une opération.', true); return; }
     if (!ComptaUI.isMigrated()) { showToast("⚠️ Migration comptable requise (président).", true); return; }
     const cycle = currentSelection;
     const row = storeReleves[key] || {};
@@ -780,6 +783,31 @@ function refreshSourceRequirements() {
 function statisticsReady() {
     return relevesReady && ledgerReady && (!isArchiveView || backupsLoaded) && requiredStatsSources().every(key => liveSources[key] && liveSources[key].status === 'ready');
 }
+// v106 : hors connexion (ou en attendant le réseau), les montants de la copie enregistrée sur le téléphone
+// sont affichés, datés, au lieu de « Montants en cours de vérification… » sans fin. Ce sont les données
+// réelles de la dernière synchronisation ; encaissements et exports restent réservés aux données vérifiées.
+function phoneCopy() {
+    if (statisticsReady() || isArchiveView || !ledgerReady || !ComptaUI.localCopy || !ComptaUI.localCopy()) return null;
+    if (!Object.keys(storeReleves).length || !Object.keys(storeAgents).length) return null;
+    return ComptaUI.localCopy();
+}
+function displayReady() { return statisticsReady() || !!phoneCopy(); }
+const isOffline = () => !!Sync && (Sync._state.connected === false || Sync.status() === 'offline');
+function copyDateLabel(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }) + ' à ' + d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+}
+function renderPhoneCopyNotice(copy) {
+    const box = document.getElementById('stats-loading');
+    box.hidden = false;
+    box.classList.add('phone-copy');
+    const when = copyDateLabel(copy.savedAt);
+    document.getElementById('stats-loading-message').textContent = isOffline()
+        ? `📴 Hors connexion — montants enregistrés sur ce téléphone${when ? ' (' + when + ')' : ''}. Reconnectez-vous pour encaisser ou exporter.`
+        : `Montants enregistrés sur ce téléphone${when ? ' (' + when + ')' : ''} — mise à jour en cours…`;
+    document.getElementById('stats-diagnostic').hidden = true;
+}
 
 function scheduleStatisticsRender() {
     if (statisticsRenderQueued) return;
@@ -858,8 +886,14 @@ function renderPendingStatistics() {
 }
 
 window.applyFilter = function() {
-    if (!statisticsReady()) { renderPendingStatistics(); return; }
+    if (!displayReady()) { renderPendingStatistics(); return; }
+    const copy = phoneCopy();
     setStatisticsAvailability(true);
+    document.getElementById('stats-loading').classList.toggle('phone-copy', !!copy);
+    if (copy) {
+        renderPhoneCopyNotice(copy);
+        document.querySelectorAll('.btn-export[data-requires-statistics]').forEach(button => { button.disabled = true; });
+    }
     if (!ComptaUI.isMigrated() && !backupsLoaded) document.querySelectorAll('[data-requires-statistics]').forEach(button => { button.disabled = true; });
     const selectedId = document.getElementById('agent-spinner').value || 'all';
     const searchQuery = document.getElementById('search-client').value.trim();
@@ -1368,7 +1402,7 @@ const RENDER_BATCH = 15;
 let renderGen = 0, renderBusy = false, renderedData = null, renderedCount = 0;
 const nextSlice = fn => setTimeout(fn, 0);
 function renderList(opts) {
-    if (!statisticsReady()) { renderPendingList(); return; }
+    if (!displayReady()) { renderPendingList(); return; }
     // ✅ FIX XSS : échappement de toute valeur dynamique injectée dans innerHTML.
     const esc = escHtml;
     const listDiv = document.getElementById('releves-list');

@@ -132,6 +132,14 @@
         .tab[aria-selected="true"] { background: #fff; color: var(--primary); box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12); }
         .tr-results { display: grid; gap: 6px; margin: -10px 0 18px; }
         .tr-results:empty { display: none; }
+        /* v108 : liste complète des compteurs à choisir (pas de saisie libre) */
+        .tr-list { max-height: 340px; overflow-y: auto; overscroll-behavior: contain; padding: 2px; border-radius: 10px; }
+        .tr-count { margin: -12px 0 8px; font-size: 13px; color: var(--text-muted); }
+        .tr-list .tr-result { display: block; }
+        .tr-result b { display: block; font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+        .tr-result .tr-sub { display: block; margin-top: 2px; font-size: 13px; color: var(--text-muted); white-space: normal; }
+        .tr-result .tr-num { color: #1e293b; font-weight: 600; }
+        .tr-result.is-selected { border: 2px solid var(--primary); background: rgba(37, 99, 235, 0.08); }
         .tr-result { display: flex; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 10px 12px; text-align: left; border: 1px solid var(--border); border-radius: 8px; background: #fff; color: #1e293b; font: inherit; font-size: 14px; cursor: pointer; }
         .tr-result small { color: var(--text-muted); white-space: nowrap; }
         .tr-result:hover, .tr-result:focus-visible { border-color: var(--primary); background: rgba(37, 99, 235, 0.05); }
@@ -249,11 +257,16 @@
     </div>
 
     <div id="pane-transfer" role="tabpanel" aria-labelledby="tab-transfer" hidden>
-        <div class="input-layout" id="wrap-tr-search">
-            <label for="trSearch">Compteur à transférer</label>
-            <input type="search" id="trSearch" placeholder="Nom du client ou n° de compteur" autocomplete="off">
+        <div class="input-layout" id="wrap-tr-from">
+            <label for="trFrom">Agent actuel</label>
+            <select id="trFrom"><option value="">Tous les agents</option></select>
         </div>
-        <div class="tr-results" id="trResults" role="list"></div>
+        <div class="input-layout" id="wrap-tr-search">
+            <label for="trSearch">Rechercher dans la liste</label>
+            <input type="search" id="trSearch" placeholder="Nom ou n° de compteur" autocomplete="off">
+        </div>
+        <p class="tr-count" id="trCount" aria-live="polite"></p>
+        <div class="tr-results tr-list" id="trResults" role="listbox" aria-label="Compteur à transférer"></div>
         <div class="tr-selected" id="trSelected" hidden></div>
         <div class="input-layout" id="wrap-tr-agent">
             <label for="trAgent">Nouvel agent</label>
@@ -333,6 +346,8 @@
 
     function renderAgentOptions() {
         renderTransferAgents();
+        renderFromAgents();
+        if (compteurs) renderResults();      // noms des agents arrivés après la liste
         const select = document.getElementById('agentSelect');
         const activeValue = select.value;
         const keys = Object.keys(storeAgents);
@@ -443,6 +458,7 @@
     const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
     let compteurs = null, compteursLoading = null, selectedKey = null;
     const trSearch = document.getElementById('trSearch'), trResults = document.getElementById('trResults');
+    const trFrom = document.getElementById('trFrom'), trCount = document.getElementById('trCount');
     const trSelected = document.getElementById('trSelected'), trAgent = document.getElementById('trAgent');
     const trSubmit = document.getElementById('trSubmit'), trMsg = document.getElementById('trMsg');
     const trShowMsg = (text, isError) => { trMsg.textContent = text; trMsg.className = isError ? 'msg-error' : 'msg-success'; };
@@ -454,7 +470,7 @@
         document.getElementById('tab-transfer').setAttribute('aria-selected', String(transfer));
         document.getElementById('pane-new').hidden = transfer;
         document.getElementById('pane-transfer').hidden = !transfer;
-        if (transfer) { loadCompteurs(); trSearch.focus(); }
+        if (transfer) loadCompteurs();   // pas de clavier ouvert d'office : la liste est visible tout de suite
     }
     if (canTransfer) {
         document.getElementById('tabs').hidden = false;
@@ -479,17 +495,30 @@
         return compteursLoading;
     }
 
+    // v108 : tous les compteurs sont listés (nom + n°) et se choisissent d'un appui ; la recherche et l'agent
+    // ne font que réduire la liste. Le transfert porte toujours sur le compteur choisi, jamais sur un texte saisi.
+    const norm = (v) => String(v == null ? '' : v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    function renderFromAgents() {
+        const keep = trFrom.value;
+        const list = Object.entries(storeAgents).filter(([, a]) => a && a.agent)
+            .sort((a, b) => String(a[1].agent).localeCompare(String(b[1].agent), 'fr'));
+        trFrom.innerHTML = '<option value="">Tous les agents</option>' +
+            list.map(([id, a]) => `<option value="${esc(id)}">${esc(String(a.agent).toUpperCase())}${a.zone ? ' – ' + esc(a.zone) : ''}</option>`).join('');
+        if (keep && list.some(([id]) => id === keep)) trFrom.value = keep;
+    }
     function renderResults() {
         if (!compteurs) return;
-        const q = trSearch.value.trim().toLowerCase();
-        if (!q) { trResults.innerHTML = ''; return; }
-        const hits = Object.entries(compteurs).filter(([, c]) => c && (String(c.name || '').toLowerCase().includes(q) || String(c.numero_compteur || '') === q.replace(/^n°\s*/, '')))
-            .sort((a, b) => String(a[1].name || '').localeCompare(String(b[1].name || ''), 'fr')).slice(0, 8);
+        const q = norm(trSearch.value).replace(/^n°\s*/, ''), digits = q.replace(/\D/g, ''), from = trFrom.value;
+        const hits = Object.entries(compteurs).filter(([, c]) => c && (!from || c.agent_id === from) &&
+                (!q || norm(c.name).includes(q) || (digits && String(c.numero_compteur || '').replace(/\D/g, '').startsWith(digits))))
+            .sort((a, b) => String(a[1].name || '').localeCompare(String(b[1].name || ''), 'fr') || (Number(a[1].numero_compteur) || 0) - (Number(b[1].numero_compteur) || 0));
+        trCount.textContent = hits.length ? `${hits.length} compteur${hits.length > 1 ? 's' : ''} — touchez celui à transférer` : '';
         trResults.innerHTML = hits.length
-            ? hits.map(([k, c]) => `<button type="button" class="tr-result" role="listitem" data-key="${esc(k)}"><span>${esc(c.name || 'Client')} · n°${esc(c.numero_compteur || '—')}</span><small>${esc(agentName(c))}</small></button>`).join('')
+            ? hits.map(([k, c]) => `<button type="button" class="tr-result${k === selectedKey ? ' is-selected' : ''}" role="option" aria-selected="${k === selectedKey}" data-key="${esc(k)}"><b>${esc(c.name || 'Client')}</b><span class="tr-sub"><span class="tr-num">Compteur n°${esc(c.numero_compteur || '—')}</span> · ${esc(agentName(c))}${c.zone ? ' – ' + esc(c.zone) : ''}</span></button>`).join('')
             : '<p class="tr-note">Aucun compteur trouvé.</p>';
     }
     trSearch.addEventListener('input', () => { if (compteurs) renderResults(); else loadCompteurs(); });
+    trFrom.addEventListener('change', () => { if (compteurs) renderResults(); else loadCompteurs(); });
     trResults.addEventListener('click', e => {
         const b = e.target.closest('.tr-result');
         if (b) selectCompteur(b.dataset.key);
@@ -511,11 +540,10 @@
 
     function selectCompteur(key) {
         selectedKey = key;
-        trResults.innerHTML = '';
         trShowMsg('');
-        const c = compteurs[key];
-        trSearch.value = (c.name || '') + ' · n°' + (c.numero_compteur || '');
+        renderResults();
         renderTransferAgents();
+        trSelected.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
 
     // Compteur déjà transféré avant v105 (quartier non mis à jour) : proposer d'aligner son quartier
@@ -575,7 +603,7 @@
             await update(ref(db), updates);
             Object.assign(c, { agent_id: toId, agent_name: to.agent || '', agent_tel: to.agent_tel || '', zone: newZone });
             trShowMsg(`✅ Compteur n°${c.numero_compteur || '—'} transféré à ${to.agent} (quartier ${newZone || '—'}).`);
-            selectedKey = null; trSearch.value = ''; renderTransferAgents();
+            selectedKey = null; renderResults(); renderTransferAgents();
         } catch (e) {
             trShowMsg(/permission/i.test(String(e && (e.code || e.message))) ? "Transfert refusé : seul le président peut changer l'agent d'un compteur." : 'Erreur : ' + (e.message || e), true);
             updatePreview();

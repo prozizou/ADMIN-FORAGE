@@ -35,6 +35,7 @@ async function reopen(page, base, tree) {
         await page.addInitScript(() => {
             window.__ASUFOR_SYNC = { debounce: 5, minResume: 0, hydrate: 3000, cacheSave: 50 };
             const t = sessionStorage.getItem('__tree'); if (t) window.__DB.tree = JSON.parse(t);
+            if (sessionStorage.getItem('__off')) { window.__DB.connected = false; window.__DB.hangAll = true; }
         });
         // 1re ouverture : lecture complète, puis copie enregistrée sur le téléphone.
         await page.goto(base + '/statistiques/stats.html');
@@ -75,6 +76,26 @@ async function reopen(page, base, tree) {
         assert.equal(Math.round(after.Asufor[FA].soldes.c1.solde), Math.round(Compta.computeAccount(S, 'c1').solde), 'solde enregistré = calcul complet');
         assert.ok(Object.values(after.Asufor[FA].paiements).some(p => p.compteur_id === 'c1' && p.montant === 500));
         console.log('✓ encaissement depuis la copie locale : écriture acceptée, carte mise à jour');
+
+        // Hors connexion : les cartes s'affichent avec les montants de la copie du téléphone, datés.
+        await page.waitForTimeout(150);
+        const cOff = await amount(page, 'c1');
+        await page.evaluate(() => sessionStorage.setItem('__off', '1'));
+        await page.goto(base + '/statistiques/stats.html');
+        await page.waitForFunction(() => document.getElementById('stats-summary')?.getAttribute('aria-busy') === 'false', null, { timeout: 8000 });
+        assert.equal(await page.locator('#releves-list [data-counter-id]').count(), 3);
+        assert.equal(await amount(page, 'c1'), cOff);
+        assert.match(await page.locator('#stats-loading-message').innerText(), /Hors connexion — montants enregistrés sur ce téléphone \(\d\d\/\d\d à \d\d:\d\d\)/);
+        assert.ok(await page.locator('#stats-loading').isVisible());
+        assert.ok(await page.locator('.btn-export').evaluateAll(b => b.every(x => x.disabled)), 'exports réservés aux montants vérifiés');
+        assert.equal(await page.locator('#tab-impaye').isDisabled(), false, 'filtres utilisables hors connexion');
+        await page.locator('#tab-impaye').click();
+        await page.locator('[data-counter-id="c1"] [data-action="collect"]').click();
+        assert.match(await page.textContent('#toast'), /Hors connexion : reconnectez-vous/);
+        assert.equal(await page.locator('#cui-montant').count(), 0);
+        assert.equal(await page.evaluate(() => window.__DB.writes.length), 0);
+        await page.evaluate(() => sessionStorage.removeItem('__off'));
+        console.log('✓ hors connexion : cartes et montants de la copie du téléphone, datés ; encaissement et exports bloqués');
 
         // Écart (solde enregistré ≠ calcul) : relecture complète, comme avant.
         const t3 = JSON.parse(JSON.stringify(after));
