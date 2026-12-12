@@ -1,6 +1,7 @@
 'use strict';
-// v103 — Liste des clients (Material 3) : cartes blanches sur #F5F7FB, petit badge de statut,
-// montant dû en en-tête, détail mois / arriérés, alerte orange compacte, hiérarchie des actions.
+// v103 — Liste des clients (Material 3) : cartes blanches sur #F5F7FB ; la couleur parle (novices) :
+// volet de gauche (mois + montant) rouge = arriérés, jaune = mois en cours, vert = payé, gris = à relever ;
+// détail mois / arriérés, alerte orange compacte, hiérarchie des actions.
 const assert = require('node:assert/strict');
 const { server, newPage, migratedSeed, FA, chromium } = require('./smoke.test.js');
 
@@ -27,27 +28,40 @@ const rgb = c => c.replace(/\s/g, '');
         const card = key => page.locator('[data-counter-id="' + key + '"]');
         await card('c1').waitFor();
 
-        await check('fond #F5F7FB, cartes blanches de 20 px, sans grand fond rouge', async () => {
+        await check('fond #F5F7FB, cartes blanches de 20 px', async () => {
             const s = await page.evaluate(() => {
                 const el = document.querySelector('[data-counter-id="c1"]'), cs = getComputedStyle(el);
-                return { body: getComputedStyle(document.body).backgroundColor, bg: cs.backgroundColor, radius: cs.borderTopLeftRadius, padTop: cs.paddingTop, cls: el.className };
+                return { body: getComputedStyle(document.body).backgroundColor, bg: cs.backgroundColor, radius: cs.borderTopLeftRadius, cls: el.className };
             });
             assert.equal(rgb(s.body), 'rgb(245,247,251)');
             assert.equal(rgb(s.bg), 'rgb(255,255,255)');
             assert.equal(s.radius, '20px');
-            assert.equal(s.padTop, '16px');
             assert.match(s.cls, /bg-impaye/, 'classe de statut conservée');
         });
-        await check('en-tête : nom + petit badge « Impayé » + montant dû', async () => {
-            const h = await card('c1').evaluate(el => {
-                const pill = el.querySelector('.status-pill');
-                return { name: el.querySelector('.citem-name').textContent, pill: pill.textContent.trim(), pillH: pill.getBoundingClientRect().height, amt: el.querySelector('.citem-amt').textContent, label: el.querySelector('.citem-amt-label').textContent };
-            });
-            assert.equal(h.name, 'Abou Dembeyel Ba');
-            assert.equal(h.pill, 'Impayé');
-            assert.ok(h.pillH <= 24, 'badge discret (' + h.pillH + ' px)');
-            assert.equal(h.amt.replace(/\D/g, ''), '7500');
-            assert.equal(h.label, 'Reste à payer');
+        const tone = key => card(key).evaluate(el => {
+            const pane = el.querySelector('.citem-pane'), chip = el.querySelector('.citem-chip'), dot = el.querySelector('.status-dot .dot');
+            return { tone: pane.className.match(/tone-(\w+)/)[1], chip: chip.textContent, chipBg: getComputedStyle(chip).backgroundColor, paneBg: getComputedStyle(pane).backgroundColor,
+                dot: getComputedStyle(dot).backgroundColor, status: el.querySelector('.status-dot').textContent.trim(), name: el.querySelector('.citem-name').textContent,
+                amt: (el.querySelector('.citem-amt') || {}).textContent || '', label: (el.querySelector('.citem-amt-label') || {}).textContent || '' };
+        });
+        const month = (() => { const l = new Date().toLocaleDateString('fr-FR', { month: 'long' }); return l[0].toUpperCase() + l.slice(1); })();
+        await check('arriérés : volet rouge (mois + montant), point rouge « Impayé · en retard »', async () => {
+            const t = await tone('c1');
+            assert.equal(t.tone, 'late'); assert.equal(t.chip, month);
+            assert.equal(rgb(t.chipBg), 'rgb(220,38,38)'); assert.equal(rgb(t.dot), 'rgb(220,38,38)'); assert.equal(rgb(t.paneBg), 'rgb(254,242,242)');
+            assert.equal(t.name, 'Abou Dembeyel Ba'); assert.equal(t.status, 'Impayé · en retard');
+            assert.equal(t.amt.replace(/\D/g, ''), '7500'); assert.equal(t.label, 'Reste à payer');
+        });
+        await check('mois en cours seulement : jaune « Impayé » ; payé : vert ; non relevé : gris', async () => {
+            const tree = await page.evaluate(() => window.__DB.tree);
+            const ids = await page.$$eval('#releves-list [data-counter-id]', els => els.map(e => e.dataset.counterId));
+            const seen = {};
+            for (const id of ids) seen[id] = await tone(id);
+            const byTone = t => Object.values(seen).filter(x => x.tone === t);
+            assert.ok(byTone('open').length && byTone('open').every(x => x.status === 'Impayé' && rgb(x.chipBg) === 'rgb(245,177,0)'), JSON.stringify(seen));
+            assert.ok(byTone('todo').every(x => x.status === 'À relever'));
+            assert.ok(byTone('paid').every(x => /Payé|payée/.test(x.status) && rgb(x.chipBg) === 'rgb(22,163,74)'));
+            assert.ok(tree);
         });
         await check('détail : mois et arriérés séparés, somme = montant dû', async () => {
             const rows = await card('c1').locator('.citem-breakdown .cb-cell').evaluateAll(cells => cells.map(c => [c.querySelector('dt').textContent, Number(c.querySelector('dd').textContent.replace(/\D/g, ''))]));

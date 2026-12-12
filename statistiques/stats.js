@@ -1191,14 +1191,26 @@ const CardUI = (() => {
     const icon = (name, cls = 'ms') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${PATHS[name]}"/></svg>`;
     /** Ligne d'informations compacte : [[icône, html], …] (les éléments vides sont ignorés). */
     const meta = items => `<div class="citem-sub">${items.filter(Boolean).map(([name, html, cls]) => `<span${cls ? ` class="${cls}"` : ''}>${icon(name)}<span class="citem-sub-text">${html}</span></span>`).join('')}</div>`;
-    /** Badge de statut discret (pastille). tone : paid | unpaid | warn | anomaly | partial. */
-    const badge = (tone, name, text) => `<span class="status-pill status-pill-${tone}">${icon(name)}<span>${text}</span></span>`;
     /** Alerte compacte. tone : warn | danger | info. cls : classes historiques conservées. */
     const alert = (tone, name, html, cls = '', title = '') => `<div class="citem-alert citem-alert-${tone}${cls ? ' ' + cls : ''}"${title ? ` title="${title}"` : ''}>${icon(name)}<span>${html}</span></div>`;
     /** Détail des montants : [{ label, value, tone? }] → libellés courts au-dessus des montants. */
     const breakdown = (rows, cls = '') => `<dl class="citem-breakdown${cls ? ' ' + cls : ''}">${rows.map(r => `<div class="cb-cell${r.tone ? ' cb-' + r.tone : ''}"><dt>${r.label}</dt><dd>${r.value}</dd></div>`).join('')}</dl>`;
     const money = n => `<span class="nw">${Number(n || 0).toLocaleString()} F</span>`;
-    return { icon, meta, badge, alert, breakdown, money };
+    /**
+     * Volet coloré de gauche (repère principal pour les novices) : étiquette du mois + montant, dans la
+     * couleur du statut. tone : late (rouge) | open (jaune) | paid (vert) | todo (gris) | error (violet) | neutral.
+     */
+    const pane = (tone, chip, big, label) => `<div class="citem-pane tone-${tone}"><span class="citem-chip">${chip}</span>${big}${label ? `<span class="citem-amt-label">${label}</span>` : ''}</div>`;
+    /** Statut écrit, précédé d'un point de la même couleur que le volet. */
+    const status = (tone, text) => `<span class="status-pill status-dot tone-${tone}"><i class="dot" aria-hidden="true"></i><span>${text}</span></span>`;
+    /** Mois de la période affichée (« Décembre » ; « Mars 2025 » pour une autre année). */
+    const monthChip = selection => {
+        const now = new Date();
+        const d = selection && selection !== 'actuel' ? new Date(+selection.slice(0, 4), +selection.slice(5, 7) - 1, 1) : now;
+        const label = d.toLocaleDateString('fr-FR', d.getFullYear() === now.getFullYear() ? { month: 'long' } : { month: 'short', year: 'numeric' });
+        return label.charAt(0).toUpperCase() + label.slice(1);
+    };
+    return { icon, meta, alert, breakdown, money, pane, status, monthChip };
 })();
 
 // Boutons comptables d'une carte : « Encaisser » (président/trésorier, période actuelle) et « Relevé ».
@@ -1347,9 +1359,7 @@ function renderList() {
         // financier à afficher — une simple action à venir, pas un problème.
         if (isNotRead) {
             const arriere = item.arriere || 0;
-            const arriereNote = (arriere > 0
-                ? CardUI.alert('danger', 'info', `Arriérés : <b>${CardUI.money(arriere)}</b>`, 'citem-band band-danger')
-                : '') + ((item.avance || 0) > 0
+            const arriereNote = ((item.avance || 0) > 0
                 ? CardUI.alert('warn', 'info', `Versement non affecté à vérifier : <b>${CardUI.money(item.avance)}</b>`, 'citem-band band-danger')
                 : '');
             // ✅ "Saisir le relevé" est désormais l'action PRINCIPALE de cette
@@ -1379,13 +1389,16 @@ function renderList() {
                 : '';
             div.className = 'item bg-non-releve';
             div.innerHTML = `
-                <div class="citem-main">
-                    <div class="citem-title"><span class="citem-name">${esc(item.name || 'Inconnu')}</span></div>
-                    ${CardUI.badge('warn', 'schedule', 'À relever')}
+                ${CardUI.pane(arriere > 0 ? 'late' : 'todo', CardUI.monthChip(currentSelection),
+                    arriere > 0 ? `<span class="citem-pane-big">${CardUI.money(arriere)}</span>` : `<span class="citem-pane-big citem-pane-icon">${CardUI.icon('gauge')}</span>`,
+                    arriere > 0 ? 'Arriérés' : 'Pas encore relevé')}
+                <div class="citem-body">
+                    <div class="citem-main"><span class="citem-name">${esc(item.name || 'Inconnu')}</span></div>
+                    ${CardUI.status('todo', 'À relever')}
+                    ${CardUI.meta([['place', zoneName], ['meter', `n°${esc(item.numero_compteur || 'N/A')}`], ['drop', `Index <span class="nw">${lIdx} m³</span>`], agentLine])}
+                    ${arriereNote}
+                    ${noteHtml}
                 </div>
-                ${CardUI.meta([['place', zoneName], ['meter', `n°${esc(item.numero_compteur || 'N/A')}`], ['drop', `Index <span class="nw">${lIdx} m³</span>`], agentLine])}
-                ${arriereNote}
-                ${noteHtml}
                 <div class="citem-actions">${editOrLock}${callBtn}${comptaButtons(item, item.totalDu || 0)}</div>
             `;
             appendCard(div, item.key);
@@ -1404,14 +1417,15 @@ function renderList() {
                 : (isArchiveView ? `<span class="archive-lock" title="Archive : lecture seule">${CardUI.icon('lock')}</span>` : '');
             div.className = 'item bg-anomalie';
             div.innerHTML = `
-                <div class="citem-main">
-                    <div class="citem-title"><span class="citem-name">${esc(item.name || 'Inconnu')}</span></div>
-                    ${CardUI.badge('anomaly', 'warning', 'Compteur en erreur')}
+                ${CardUI.pane('error', CardUI.monthChip(currentSelection), `<span class="citem-pane-big citem-pane-icon">${CardUI.icon('warning')}</span>`, 'Index à corriger')}
+                <div class="citem-body">
+                    <div class="citem-main"><span class="citem-name">${esc(item.name || 'Inconnu')}</span></div>
+                    ${CardUI.status('error', 'Compteur en erreur')}
+                    ${CardUI.meta([['place', zoneName], ['meter', `Compteur n°${esc(item.numero_compteur || 'N/A')}`]])}
+                    ${CardUI.breakdown([{ label: 'Ancien index', value: `<span class="nw">${lIdx} m³</span>` }, { label: 'Nouvel index', value: `<span class="nw">${nIdx} m³</span>`, tone: 'danger' }])}
+                    ${CardUI.alert('warn', 'warning', "Le nouvel index est inférieur à l'ancien : ce relevé doit être corrigé.")}
+                    ${noteHtml}
                 </div>
-                ${CardUI.meta([['place', zoneName], ['meter', `Compteur n°${esc(item.numero_compteur || 'N/A')}`]])}
-                ${CardUI.breakdown([{ label: 'Ancien index', value: `<span class="nw">${lIdx} m³</span>` }, { label: 'Nouvel index', value: `<span class="nw">${nIdx} m³</span>`, tone: 'danger' }])}
-                ${CardUI.alert('warn', 'warning', "Le nouvel index est inférieur à l'ancien : ce relevé doit être corrigé.")}
-                ${noteHtml}
                 ${fixOrLock ? `<div class="citem-actions">${fixOrLock}</div>` : ''}
             `;
             appendCard(div, item.key);
@@ -1432,7 +1446,10 @@ function renderList() {
                 avance > 0 ? { label: 'Versement non affecté (à vérifier)', value: '− ' + CardUI.money(avance), tone: 'warn' } : null
             ].filter(Boolean), 'citem-due')
             : (avance > 0 ? CardUI.alert('warn', 'info', `Versement non affecté à vérifier : <b>${CardUI.money(avance)}</b>`) : '');
-        const factStatut = item.factureStatut ? { payee: ['paid', 'check', 'Facture payée'], partielle: ['partial', 'partial', 'Facture partielle'], ouverte: ['unpaid', 'unpaid', 'Facture ouverte'], annulee: ['neutral', 'cancel', 'Facture annulée'] }[item.factureStatut] : null;
+        // Couleur du statut (repère des novices) : vert payé ; rouge s'il reste des arriérés (en retard) ;
+        // jaune pour le seul mois en cours ; gris pour une facture annulée.
+        const late = !isPaid && arriere > 0;
+        const factStatut = item.factureStatut ? { payee: ['paid', 'Facture payée'], partielle: [late ? 'late' : 'open', 'Facture partielle'], ouverte: [late ? 'late' : 'open', 'Facture ouverte'], annulee: ['neutral', 'Facture annulée'] }[item.factureStatut] : null;
 
         // Fuite (> 100 m³) : consommation plausible mais suspecte — reste
         // affichée normalement, avec une simple alerte en plus (contrairement
@@ -1485,24 +1502,21 @@ function renderList() {
         // ✅ v4 : carte empilée — nom + montant en gros en tête (l'essentiel
         // d'un coup d'œil), détails (quartier, compteur, relevé) en dessous
         // en gris avec icônes, actions en pleine largeur en bas.
-        const [pillTone, pillIcon, pillText] = factStatut || (isPaid ? ['paid', 'check', 'Payé'] : ['unpaid', 'unpaid', 'Impayé']);
+        const [tone, statusText] = factStatut || (isPaid ? ['paid', 'Payé'] : late ? ['late', 'Impayé · en retard'] : ['open', 'Impayé']);
         div.innerHTML = `
-            <div class="citem-main">
-                <div class="citem-title">
-                    <span class="citem-name">${esc(item.name || 'Inconnu')}${relevesBadge}</span>
-                    ${CardUI.badge(pillTone, pillIcon, pillText)}
-                </div>
-                <div class="citem-total ${isPaid ? 'is-paid' : 'is-due'}">
-                    <span class="citem-amt" title="${isPaid ? 'Montant payé (facture + arriérés réglés)' : 'Reste à payer'}">${displayAmount.toLocaleString()} F</span>
-                    <span class="citem-amt-label">${isPaid ? 'Payé' : 'Reste à payer'}</span>
-                </div>
+            ${CardUI.pane(tone, CardUI.monthChip(currentSelection),
+                `<span class="citem-amt" title="${isPaid ? 'Montant payé (facture + arriérés réglés)' : 'Reste à payer'}">${displayAmount.toLocaleString()} F</span>`,
+                isPaid ? 'Payé' : 'Reste à payer')}
+            <div class="citem-body">
+                <div class="citem-main"><span class="citem-name">${esc(item.name || 'Inconnu')}${relevesBadge}</span></div>
+                ${CardUI.status(tone, statusText)}
+                ${CardUI.meta([['place', zoneName], ['meter', `Compteur n°${esc(item.numero_compteur || 'N/A')}`], ['drop', `Conso : <b class="nw">${consoM3} m³</b> <span class="nw">(${nIdx} − ${lIdx})</span>`]])}
+                ${arriereHtml}
+                ${paidDetailHtml}
+                ${auditHtml}
+                ${anomalyHtml}
+                ${noteHtml}
             </div>
-            ${CardUI.meta([['place', zoneName], ['meter', `Compteur n°${esc(item.numero_compteur || 'N/A')}`], ['drop', `Conso : <b class="nw">${consoM3} m³</b> <span class="nw">(${nIdx} − ${lIdx})</span>`]])}
-            ${arriereHtml}
-            ${paidDetailHtml}
-            ${auditHtml}
-            ${anomalyHtml}
-            ${noteHtml}
             <div class="citem-actions">
                 ${statusBtn}
                 ${editBtn}
