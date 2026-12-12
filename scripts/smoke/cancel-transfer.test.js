@@ -105,8 +105,22 @@ const node = (tree, p) => p.split('/').reduce((n, k) => n && n[k], tree);
             await page.goto(base + '/counter/list.html');
             await check('Installation Compteur : le président transfère UN compteur ; le quartier devient celui du nouvel agent', async () => {
                 await page.click('#tab-transfer');
-                await page.fill('#trSearch', 'amin');
+                // v108 : la liste complète (nom + n°) s'affiche sans rien taper ; on choisit d'un appui.
+                await page.locator('#trResults .tr-result').first().waitFor();
+                const names = await page.locator('#trResults .tr-result').allInnerTexts();
+                assert.equal(names.length, 3, names.join(' | '));
+                assert.match(names.join('\n'), /Aminata\s+Compteur n°1 · Agent Un – Nord[\s\S]*Boubacar\s+Compteur n°2[\s\S]*Coumba\s+Compteur n°3 · Agent Deux/);
+                assert.match(await page.locator('#trCount').innerText(), /3 compteurs/);
+                assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'tab-transfer', 'pas de clavier ouvert d\'office');
+                await page.selectOption('#trFrom', 'ag2');
+                assert.deepEqual(await page.locator('#trResults .tr-result').allInnerTexts().then(t => t.map(x => x.split('\n')[0])), ['Coumba']);
+                await page.selectOption('#trFrom', '');
+                await page.fill('#trSearch', '2');
+                assert.deepEqual(await page.locator('#trResults .tr-result').allInnerTexts().then(t => t.map(x => x.split('\n')[0])), ['Boubacar']);
+                await page.fill('#trSearch', '');
                 await page.locator('.tr-result', { hasText: 'Aminata' }).click();
+                assert.equal(await page.locator('.tr-result.is-selected').count(), 1);
+                assert.match(await page.locator('.tr-result.is-selected').innerText(), /Aminata\s+Compteur n°1/);
                 assert.match(await page.locator('#trSelected').innerText(), /Agent actuel\s+Agent Un[\s\S]*Quartier actuel\s+Nord/);
                 assert.equal(await page.locator('#trAgent option[value="ag1"]').count(), 0, "l'agent actuel n'est pas proposé");
                 assert.equal(await page.locator('#pane-transfer input[type="checkbox"]').count(), 0, 'aucun transfert en masse');
