@@ -376,6 +376,26 @@
         this.touch(cid);
         return plan;
     };
+    /**
+     * v112 — Affecte (jusqu'à `montant`) le paiement `pid` à UNE facture choisie (mois choisi à l'encaissement),
+     * sans dépasser son reste. Les autres avances restent affectées en FIFO par allocate().
+     * @returns {{paiement_id, facture_id, cycle, montant}|null}
+     */
+    Tx.prototype.allocateTo = function (pid, fid, montant, cid) {
+        var f = this.S.factures[fid];
+        if (!f || f.compteur_id !== cid) return null;
+        var st = factureState(this.S, f);
+        var m = Math.min(r0(montant), st.reste_a_payer);
+        if (st.annulee || m <= 0) return null;
+        var byPay = this.S.affectations[pid] = this.S.affectations[pid] || {};
+        var ex = byPay[fid];
+        if (ex && ex.statut !== 'annulee') { ex.montant = r0(Number(ex.montant) + m); ex.updated_at = this.now; }
+        else byPay[fid] = { facture_id: fid, cycle: f.cycle, montant: m, ordre: Object.keys(byPay).length + 1, date: this.now, statut: 'valide', compteur_id: cid };
+        this.set(this.paths.affectations + '/' + pid + '/' + fid, clone(byPay[fid]));
+        this.facturesTouched[fid] = true;
+        this.touch(cid);
+        return { paiement_id: pid, facture_id: fid, cycle: f.cycle, montant: m };
+    };
     /** Réécrit les champs dérivés des factures touchées (+ rev) et le cache des soldes. */
     Tx.prototype.finish = function () {
         var self = this;
@@ -462,6 +482,9 @@
         assert(MODES.indexOf(o.mode) !== -1, 'Mode de paiement invalide.');
         assert(str(o.numero_recu).trim().length > 0, 'Le numéro de reçu est obligatoire.');
         assert(o.compteurId, 'Compteur inconnu.');
+        // v112 : mois choisi à l'encaissement — o.cible = id d'une facture impayée, 'releve' (consommation du mois
+        // en cours) ; absent = tous les mois (FIFO : les plus anciens d'abord, comme avant).
+        var cible = o.cible && o.cible !== 'tous' ? String(o.cible) : null, cibleFacture = null;
         if (o.source === 'versement') {
             assert(Number.isInteger(Number(o.montant)), 'Saisissez un montant entier.');
             validateReadingPayments(S,o.compteurId,o.releve);
@@ -469,7 +492,16 @@
             var due = budget.total_du;
             assert(due > 0, 'Aucune facture ou consommation relevée ne reste à payer.');
             assert(montant <= due, 'Le montant dépasse le reste des factures à payer (' + due.toLocaleString('fr-FR') + ' F).');
-        }
+            if (cible === 'releve') {
+                var resteReleve = Math.max(0, r0(budget.facture_provisoire - budget.releve_paye));
+                assert(resteReleve > 0, 'La consommation du mois en cours est déjà réglée.');
+                assert(montant <= resteReleve, 'Le montant dépasse le reste du mois en cours (' + resteReleve.toLocaleString('fr-FR') + ' F).');
+            } else if (cible) {
+                cibleFacture = budget.account.factures.filter(function (f) { return f.facture_id === cible; })[0];
+                assert(cibleFacture && !cibleFacture.annulee && cibleFacture.reste_a_payer > 0, 'Ce mois est déjà réglé ou introuvable.');
+                assert(montant <= cibleFacture.reste_a_payer, 'Le montant dépasse le reste de ce mois (' + cibleFacture.reste_a_payer.toLocaleString('fr-FR') + ' F).');
+            }
+        } else assert(!cible, 'Le choix du mois concerne les versements.');
         var newId = makeIdGen(o.newId, 'ev');
         var tx = new Tx(S, o.paths, o.now, o.user);
         var pid = o.paiementId || newId();
@@ -480,14 +512,16 @@
             encaisse_par: tx.user.uid || 'inconnu', encaisse_par_nom: tx.user.nom || null, role: tx.user.role || null,
             statut: 'valide', source: o.source || 'encaissement', created_at: o.now
         };
+        if (cible) pay.cible = cible;
         if (o.source === 'versement') {
-            var forReading = Math.max(0,r0(montant - Math.max(0,budget.arrieres-budget.avance)));
+            var forReading = cible === 'releve' ? montant : cible ? 0 : Math.max(0,r0(montant - Math.max(0,budget.arrieres-budget.avance)));
             if (forReading > 0) pay.releve_affecte = {ancien_index:Billing.toInt(o.releve.last_index),nouvel_index:Billing.toInt(o.releve.new_index),facteur:Billing.computeCurrent(o.releve).facteur,montant:forReading};
         }
         if (o.client) pay.client = str(o.client);
         tx.S.paiements[pid] = pay;
         tx.set(o.paths.paiements + '/' + pid, pay);
-        var plan = tx.allocate(o.compteurId).filter(function (x) { return x.paiement_id === pid; });
+        var targeted = cibleFacture ? tx.allocateTo(pid, cibleFacture.facture_id, montant, o.compteurId) : null;
+        var plan = (targeted ? [targeted] : []).concat(tx.allocate(o.compteurId).filter(function (x) { return x.paiement_id === pid; }));
         var reserved = reservedForReading(tx.S,pay);
         var dispo = montant - reserved - plan.reduce(function (s, x) { return s + x.montant; }, 0);
         if (o.source === 'versement') assert(dispo === 0, 'Le versement doit être entièrement affecté aux factures.');
@@ -589,6 +623,8 @@
             });
             tx.S.paiements[rid] = pay;
             tx.set(o.paths.paiements + '/' + rid, pay);
+            // v112 : un versement fait pour un mois choisi est rétabli sur ce même mois (s'il reste dû).
+            if (pay.cible && pay.cible !== 'releve') tx.allocateTo(rid, pay.cible, r0(pay.montant), p.compteur_id);
             tx.allocate(p.compteur_id);
             tx.audit(newId, 'PAIEMENT_RESTAURE', 'paiement', rid, p.compteur_id, { montant: r0(p.montant), restaure_de: o.paiementId, numero_recu: p.numero_recu || null });
             releveStatusUpdates(tx, p.compteur_id, o.releve);

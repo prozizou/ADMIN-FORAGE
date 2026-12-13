@@ -298,6 +298,20 @@ describe('Comptabilité v7 — opérations réelles (compta.js) sous les règles
         await assertSucceeds(superDb().ref(`${cp}/agent_id`).set('agent3'));
     });
 
+    it('v112 : versement d\'un mois choisi (facture) puis du mois en cours (relevé) acceptés par les règles', async () => {
+        await as('presA').ref().update((await migrate('presA')).updates);
+        const record = await raw(`Asufor/${FA}/compteurs/c1`);
+        const r1 = Compta.buildInvoicePaymentOps(await S(), { paths: CP, compteurId: 'c1', montant: 2000, mode: 'autre', numero_recu: 'V-M1', releve: record, cible: '2026-06_c1', user: U('tresA'), now: now(), newId });
+        await assertSucceeds(as('tresA').ref().update(r1.updates));
+        assert.strictEqual((await raw(`${CP.paiements}/${r1.paiementId}`)).cible, '2026-06_c1');
+        assert.strictEqual((await raw(`${CP.factures}/2026-06_c1`)).reste_a_payer, 3000);
+        const r2 = Compta.buildInvoicePaymentOps(await S(), { paths: CP, compteurId: 'c1', montant: 1000, mode: 'autre', numero_recu: 'V-M2', releve: record, cible: 'releve', user: U('tresA'), now: now(), newId });
+        await assertSucceeds(as('tresA').ref().update(r2.updates));
+        const a = Compta.computeAccount(await S(), 'c1');
+        assert.deepStrictEqual([a.arrieres, a.releve_paye, a.avance], [3000, 1000, 0]);
+        assert.strictEqual((await raw(`${CP.soldes}/c1`)).arrieres, 3000);
+    });
+
     it('avance : un paiement supérieur à la dette crée un crédit, utilisé à la clôture suivante', async () => {
         await as('presA').ref().update((await migrate('presA')).updates);
         const r = await payOps('tresA', 7000);

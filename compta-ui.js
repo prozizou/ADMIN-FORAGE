@@ -632,15 +632,21 @@
         var pid = newId();
         var receipt = defaultRecu() + '-' + pid.slice(-6);
         var saving = false;
+        // v112 : avec des arriérés, on choisit le mois à payer (ou tous les mois, les plus anciens d'abord).
+        var choices = monthChoices(du);
         var m = modal(
             '<h3>Ajouter un versement</h3>' +
+            (choices.length > 1 ? '<label for="cui-cible">Mois à payer</label><select id="cui-cible">' +
+                choices.map(function (c) { return '<option value="' + esc(c.value) + '">' + esc(c.label) + '</option>'; }).join('') + '</select>' : '') +
             '<label for="cui-montant">Montant à encaisser (FCFA)</label>' +
             '<input id="cui-montant" type="number" inputmode="numeric" min="1" step="1" max="' + du.total_du + '" aria-describedby="cui-prev" autocomplete="off">' +
             '<p class="cui-remaining" id="cui-prev" role="status" aria-live="polite"></p>' +
             '<div class="cui-err" id="cui-err" role="alert"></div>' +
             '<div class="cui-act"><button type="button" class="cui-ghost" id="cui-cancel">Retour</button><button type="button" class="cui-primary" id="cui-ok">Enregistrer</button></div>'
         );
-        function values(amount) { return { compteurId: o.compteurId, releve: o.releve, client: o.client, montant: amount, mode: 'autre', numero_recu: receipt, reference: null, source: 'versement', paiementId: pid }; }
+        function cible() { var el = m.q('#cui-cible'); return el ? el.value : 'tous'; }
+        function dueFor(d, value) { var c = monthChoices(d).filter(function (x) { return x.value === value; })[0]; return c ? c.due : 0; }
+        function values(amount) { var v = { compteurId: o.compteurId, releve: o.releve, client: o.client, montant: amount, mode: 'autre', numero_recu: receipt, reference: null, source: 'versement', paiementId: pid }; if (cible() !== 'tous') v.cible = cible(); return v; }
         function check(amount, due) {
             if (!Number.isInteger(amount) || amount <= 0) throw new Error('Saisissez un montant entier supérieur à 0.');
             if (amount > due) throw new Error('Le montant dépasse la somme à payer (' + fcfa(due) + ').');
@@ -651,26 +657,34 @@
         function preview() {
             var amount = Number(m.q('#cui-montant').value);
             m.q('#cui-err').textContent = '';
-            m.q('#cui-prev').textContent = 'Montant à payer : ' + fcfa(du.total_du);
+            var due = dueFor(du, cible());
+            m.q('#cui-montant').max = due;
+            m.q('#cui-prev').textContent = (cible() === 'tous' ? 'Montant à payer : ' : 'Reste de ce mois : ') + fcfa(due);
             if (m.q('#cui-montant').value === '') return;
             try {
-                check(amount, du.total_du);
+                check(amount, due);
                 var result = C.buildInvoicePaymentOps(getState(), Object.assign({}, values(amount), {
                     paths: paths, user: user(), now: new Date().toISOString(), newId: function () { return 'apercu'; }
                 }));
-                m.q('#cui-prev').textContent = 'Après ce versement : ' + fcfa(remaining(result));
+                m.q('#cui-prev').textContent = (cible() === 'tous' ? '' : 'Reste de ce mois : ' + fcfa(due) + ' · ') + 'Après ce versement : ' + fcfa(remaining(result));
             } catch (error) { m.q('#cui-err').textContent = error.message; }
         }
         m.q('#cui-montant').addEventListener('input', preview);
+        if (m.q('#cui-cible')) m.q('#cui-cible').addEventListener('change', function () {
+            // Un mois choisi : son reste est proposé (modifiable pour un paiement partiel).
+            m.q('#cui-montant').value = cible() === 'tous' ? '' : String(dueFor(du, cible()));
+            preview();
+        });
         m.q('#cui-cancel').addEventListener('click', m.close);
         // Une fermeture involontaire pendant l'enregistrement ne doit pas inviter à ressaisir le paiement.
         m.el.addEventListener('click', function (event) { if (saving && event.target === m.el) event.stopImmediatePropagation(); }, true);
         m.q('#cui-ok').addEventListener('click', function () {
             if (saving) return;
             var amount = Number(m.q('#cui-montant').value);
-            try { check(amount, du.total_du); } catch (error) { m.q('#cui-err').textContent = error.message; return; }
+            try { check(amount, dueFor(du, cible())); } catch (error) { m.q('#cui-err').textContent = error.message; return; }
             saving = true;
             m.q('#cui-ok').disabled = true; m.q('#cui-cancel').disabled = true; m.q('#cui-montant').disabled = true;
+            if (m.q('#cui-cible')) m.q('#cui-cible').disabled = true;
             m.q('#cui-err').textContent = '';
             run(function (S, base) {
                 // Après une coupure, réessayer ce même formulaire ne crée pas un second versement.
@@ -679,7 +693,7 @@
                     if (existing.compteur_id !== o.compteurId || existing.montant !== amount || existing.statut !== 'valide') throw new Error('Ce versement a déjà été traité. Revenez au relevé.');
                     return { updates: {}, paiementId: pid, apres: C.computeAccount(S, o.compteurId) };
                 }
-                check(amount, C.invoiceAmountDue(S, o.compteurId, o.releve).total_du);
+                check(amount, dueFor(C.invoiceAmountDue(S, o.compteurId, o.releve), cible()));
                 return C.buildInvoicePaymentOps(S, Object.assign({}, base, values(amount)));
             }).then(function (result) {
                 saving = false;
@@ -690,11 +704,34 @@
             }, function (error) {
                 saving = false;
                 m.q('#cui-ok').disabled = false; m.q('#cui-cancel').disabled = false; m.q('#cui-montant').disabled = false;
+                if (m.q('#cui-cible')) m.q('#cui-cible').disabled = false;
                 m.q('#cui-err').textContent = error.message || String(error);
             });
         });
         preview();
         setTimeout(function () { var field = m.q('#cui-montant'); if (field) field.focus(); }, 60);
+    }
+
+    /**
+     * v112 — Choix proposés à l'encaissement : « Tous les mois » (FIFO, comme avant), puis chaque mois impayé
+     * (le plus ancien d'abord), puis la consommation du mois en cours s'il reste à payer. Un seul choix
+     * (« Tous les mois ») quand il n'y a pas d'arriérés : le sélecteur n'est alors pas affiché.
+     */
+    var MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+    function cycleLabel(cycle) {
+        var mm = /^(\d{4})-(\d{2})/.exec(String(cycle || ''));
+        if (!mm) return String(cycle || 'Mois');
+        var l = MOIS[Number(mm[2]) - 1] || mm[2];
+        return l.charAt(0).toUpperCase() + l.slice(1) + ' ' + mm[1];
+    }
+    function monthChoices(du) {
+        var open = du.account.factures.filter(function (f) { return !f.annulee && f.reste_a_payer > 0; });
+        var reading = Math.max(0, Math.round(du.facture_provisoire - du.releve_paye));
+        var out = [{ value: 'tous', due: du.total_du, label: 'Tous les mois — ' + fcfa(du.total_du) }];
+        if (!open.length) return out;
+        open.forEach(function (f) { out.push({ value: f.facture_id, due: Math.min(f.reste_a_payer, du.total_du), label: cycleLabel(f.cycle) + ' — reste ' + fcfa(f.reste_a_payer) }); });
+        if (reading > 0) out.push({ value: 'releve', due: Math.min(reading, du.total_du), label: 'Mois en cours (relevé) — ' + fcfa(reading) });
+        return out;
     }
 
     function openPaymentDialog(o) {

@@ -488,7 +488,9 @@ async function main() {
             await page.waitForSelector('#cui-montant', { timeout: 8000 });
             assert.strictEqual(await page.inputValue('#cui-montant'), '');
             assert.strictEqual(await page.getAttribute('#cui-montant','max'),'7500');
-            assert.strictEqual(await page.locator('.cui-box input,.cui-box select,.cui-box textarea').count(),1);
+            // v112 : avec des arriérés, « Mois à payer » s'ajoute au montant ; par défaut : tous les mois.
+            assert.strictEqual(await page.locator('.cui-box input,.cui-box select,.cui-box textarea').count(),2);
+            assert.strictEqual(await page.inputValue('#cui-cible'),'tous');
             await page.fill('#cui-montant', '7501');
             await page.click('#cui-ok');
             assert.match(await page.textContent('#cui-err'), /dépasse/);
@@ -571,7 +573,8 @@ async function main() {
         await check('chips lisibles et annulation disponible à 320 px', async () => {
             await page.setViewportSize({width:320,height:780});
             const control = page.locator('[data-counter-id="c1"] [data-action="cancel"]');
-            assert.match(await control.innerText(), /Annuler un paiement/);
+            assert.equal((await control.innerText()).trim(), 'Annuler');
+            assert.equal(await control.getAttribute('aria-label'), 'Annuler un paiement');
             assert.ok(await control.evaluate(el => el.getBoundingClientRect().height >= 44));
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         });
