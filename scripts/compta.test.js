@@ -132,6 +132,59 @@ test('FIFO : juin 5 000 + juillet 5 000, paiement 7 000 → juin payé, juillet 
     assert.strictEqual(acc(db, 'c1').arrieres, 3000);
 });
 
+test('v112 : mois choisi — juillet payé avant juin, juin reste dû ; dépassement refusé ; FIFO inchangé sans choix', () => {
+    const db = newDb();
+    close(db, '2026-06', { c1: rel(0, 20) });           // 5 000
+    close(db, '2026-07', { c1: rel(20, 40) });          // 5 000
+    const releve = rel(40, 44);                           // mois en cours : 1 000
+    assert.throws(() => pay(db, 'c1', 5001, { source: 'versement', releve, cible: '2026-07_c1' }), /reste de ce mois \(5/);
+    const r = pay(db, 'c1', 3000, { source: 'versement', releve, cible: '2026-07_c1' });
+    assert.deepStrictEqual(r.affectations.map(x => [x.facture_id, x.montant]), [['2026-07_c1', 3000]]);
+    assert.strictEqual(getAt(db.tree, P.paiements + '/' + r.paiementId + '/cible'), '2026-07_c1');
+    assert.strictEqual(getAt(db.tree, P.paiements + '/' + r.paiementId + '/releve_affecte'), undefined);
+    let a = acc(db, 'c1');
+    assert.deepStrictEqual(a.factures.map(f => [f.cycle, f.statut, f.reste_a_payer]), [['2026-06', 'ouverte', 5000], ['2026-07', 'partielle', 2000]]);
+    assert.strictEqual(a.avance, 0);
+    // Sans choix : les plus anciens d'abord, comme avant (juin, puis le reste de juillet).
+    const r2 = pay(db, 'c1', 6000, { source: 'versement', releve });
+    assert.deepStrictEqual(r2.affectations.map(x => [x.cycle, x.montant]), [['2026-06', 5000], ['2026-07', 1000]]);
+    assert.strictEqual(C.checkSoldes(state(db)).length, 0);
+    assert.ok(Object.values(getAt(db.tree, P.audit)).some(e => e.action === 'PAIEMENT_CREE' && e.details.factures.join() === '2026-07_c1'));
+});
+
+test('v112 : mois en cours choisi — réservé au relevé, les arriérés restent dus ; refus si déjà réglé', () => {
+    const db = newDb();
+    close(db, '2026-06', { c1: rel(0, 20) });           // arriéré 5 000
+    const releve = rel(20, 26);                           // mois en cours : 1 500
+    assert.throws(() => pay(db, 'c1', 2000, { source: 'versement', releve, cible: 'releve' }), /reste du mois en cours/);
+    const r = pay(db, 'c1', 1500, { source: 'versement', releve, cible: 'releve' });
+    assert.deepStrictEqual(r.affectations, []);
+    assert.strictEqual(getAt(db.tree, P.paiements + '/' + r.paiementId + '/releve_affecte/montant'), 1500);
+    const a = acc(db, 'c1');
+    assert.strictEqual(a.arrieres, 5000); assert.strictEqual(a.avance, 0); assert.strictEqual(a.releve_paye, 1500);
+    assert.strictEqual(C.amountDueNow(state(db), 'c1', releve).total_du, 5000);
+    assert.throws(() => pay(db, 'c1', 100, { source: 'versement', releve, cible: 'releve' }), /déjà réglée/);
+    // À la clôture, la facture du mois est réglée par ce versement ; juin reste dû.
+    close(db, '2026-07', { c1: releve });
+    const b = acc(db, 'c1');
+    assert.deepStrictEqual(b.factures.map(f => [f.cycle, f.reste_a_payer]), [['2026-06', 5000], ['2026-07', 0]]);
+    assert.strictEqual(C.checkSoldes(state(db)).length, 0);
+});
+
+test('v112 : versement d\'un mois choisi annulé puis rétabli → de nouveau sur ce mois', () => {
+    const db = newDb();
+    close(db, '2026-06', { c1: rel(0, 20) });
+    close(db, '2026-07', { c1: rel(20, 40) });
+    const releve = rel(40, 40);
+    const p1 = pay(db, 'c1', 5000, { source: 'versement', releve, cible: '2026-07_c1' });
+    apply(db, C.buildPaymentCancelOps(state(db), { paths: P, paiementId: p1.paiementId, motif: 'Erreur de saisie', user: USER_T, now: tick(), newId, signaler: true }).updates);
+    assert.strictEqual(acc(db, 'c1').arrieres, 10000);
+    const avis = getAt(db.tree, P.annulations + '/' + p1.paiementId);
+    apply(db, C.buildCancelReviewOps(state(db), { paths: P, paiementId: p1.paiementId, avis, decision: 'restaure', releve, user: USER_P, now: tick(), newId }).updates);
+    assert.deepStrictEqual(acc(db, 'c1').factures.map(f => [f.cycle, f.reste_a_payer]), [['2026-06', 5000], ['2026-07', 0]]);
+    assert.strictEqual(C.checkSoldes(state(db)).length, 0);
+});
+
 test('paiement supérieur à la dette : 5 000 affectés, 5 000 d\'avance (solde négatif = crédit)', () => {
     const db = newDb();
     close(db, '2026-06', { c1: rel(0, 20) });

@@ -81,10 +81,13 @@ const counters = page => page.evaluate(() => ({ reads:window.__DB.reads.length, 
         console.log('✓ Encaisser depuis la carte : montant mis à jour sans rechargement');
 
         const cancel = card('c1').locator('[data-action="cancel"]');
-        await cancel.locator('.action-label.is-marquee').waitFor();
+        // v112 : libellé court « Annuler » (texte complet, sans défilement), nom complet pour les lecteurs d'écran.
+        await cancel.waitFor();
         assert.equal(await cancel.getAttribute('aria-label'),'Annuler un paiement');
-        assert.equal(await cancel.locator('.action-label-text').evaluate(el => getComputedStyle(el).animationName),'action-label-marquee');
-        assert.ok(await card('c1').locator('.citem-actions').evaluate(row => row.scrollWidth > row.clientWidth), 'les actions restent sur une ligne balayable');
+        assert.equal(await cancel.locator('.action-label-text').innerText(),'Annuler');
+        await page.waitForTimeout(300);
+        assert.ok(await cancel.locator('.action-label').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'libellé court entièrement visible');
+        assert.equal(await cancel.locator('.action-label.is-marquee').count(), 0);
         await cancel.focus();
         await page.waitForFunction(() => {
             const el=document.querySelector('[data-counter-id="c1"] [data-action="cancel"]');
@@ -98,10 +101,9 @@ const counters = page => page.evaluate(() => ({ reads:window.__DB.reads.length, 
         assert.equal(await cancel.locator('.action-label-text').evaluate(el => getComputedStyle(el).animationName),'none');
         assert.ok(await cancel.locator('.action-label').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'texte complet sans animation en mouvement réduit');
         await page.emulateMedia({reducedMotion:'no-preference'});
-        await cancel.locator('.action-label.is-marquee').waitFor();
         await card('c1').evaluate(el => scrollTo(0, el.getBoundingClientRect().top + scrollY - 150));
         await card('c1').screenshot({path:'/tmp/stats-action-chips-marquee-390.png'});
-        console.log('✓ chips horizontaux accessibles au clavier, libellé long animé, confirmation d’annulation et préférence de mouvement réduit');
+        console.log('✓ chips horizontaux accessibles au clavier, libellé « Annuler » court, confirmation d’annulation et préférence de mouvement réduit');
 
         await page.evaluate(() => { window.__firstMarkup = window.__firstCard.innerHTML; });
         await card('c2').locator('[data-action="edit"]').click();

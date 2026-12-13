@@ -27,7 +27,10 @@ async function versement(page, amount) {
     await page.click('#btn-pay');
     await page.waitForSelector('#cui-montant');
     assert.ok(await page.evaluate(() => document.querySelector('.cui-box').scrollWidth <= document.querySelector('.cui-box').clientWidth + 1), 'la fenêtre de versement ne déborde pas');
-    assert.equal(await page.locator('.cui-box input, .cui-box select, .cui-box textarea').count(), 1, 'un seul champ de saisie');
+    const fields = await page.locator('.cui-box input, .cui-box select, .cui-box textarea').count();
+    const hasMonth = await page.locator('#cui-cible').count();
+    assert.equal(fields, 1 + hasMonth, 'le montant, plus le choix du mois seulement en cas d\'arriérés');
+    if (hasMonth) assert.equal(await page.inputValue('#cui-cible'), 'tous', 'par défaut : tous les mois');
     const before = num(await page.locator('#total-due').innerText());
     assert.equal(await page.inputValue('#cui-montant'), '', 'un versement demande la somme reçue, sans préremplir le total');
     await page.fill('#cui-montant', String(amount));

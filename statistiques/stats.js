@@ -1373,10 +1373,11 @@ function compactActions(card, key) {
         const phone = source.getAttribute('href');
         const action = handler ? names[handler[1]] : phone && phone.startsWith('tel:') ? 'call' : null;
         if (!action) return;
-        const label = action === 'payments' ? 'Paiements' : action === 'cancel' ? 'Annuler un paiement' : source.textContent.trim();
+        const label = action === 'payments' ? 'Paiements' : action === 'cancel' ? 'Annuler' : source.textContent.trim();
         const chip = document.createElement(action === 'call' ? 'a' : 'button');
         chip.className = 'client-action-chip'; chip.dataset.clientActions = key; chip.dataset.action = action;
-        chip.setAttribute('aria-label', label); chip.title = source.title || label;
+        // v112 : libellé visible court (« Annuler »), nom complet pour les lecteurs d'écran.
+        chip.setAttribute('aria-label', action === 'cancel' ? 'Annuler un paiement' : label); chip.title = source.title || label;
         if (action === 'call') chip.href = 'tel:' + phone.slice(4).replace(/[^0-9+]/g, '');
         else { chip.type = 'button'; chip.disabled = !!source.disabled; }
         const icon = source.querySelector('svg, i');
