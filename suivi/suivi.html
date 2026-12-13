@@ -400,7 +400,8 @@
         ua = String(ua || '');
         const m = /Android [0-9.]+|iPhone OS [0-9_]+|iPad|Windows NT [0-9.]+|Mac OS X [0-9_]+/.exec(ua);
         const b = /SamsungBrowser|Firefox|Edg|Chrome|Safari/.exec(ua);
-        return [m && m[0].replace(/_/g, '.'), b && b[0]].filter(Boolean).join(' · ') || '—';
+        const c = /^\[(appli|navigateur)/.exec(ua);
+        return [m && m[0].replace(/_/g, '.'), b && b[0], c && (c[1] === 'appli' ? 'appli installée' : 'onglet navigateur')].filter(Boolean).join(' · ') || '—';
     }
 
     function renderPages() {
@@ -441,7 +442,9 @@
             if (!anon.has(u)) anon.set(u, 'utilisateur_' + (anon.size + 1));
             return anon.get(u);
         };
-        const device = (e) => (anonymize ? shortUa(e.ua) : (e.ua || null));
+        // v110 : « [appli|navigateur adresse] » en tête de l'appareil → champ contexte séparé.
+        const ctxOf = (ua) => { const m = /^\[(appli|navigateur)(?: ([^\]]+))?\] /.exec(ua || ''); return m ? { ctx: (m[1] === 'appli' ? 'application installée' : 'onglet du navigateur') + (m[2] ? ' · ' + m[2] : ''), ua: ua.slice(m[0].length) } : { ctx: null, ua: ua || null }; };
+        const device = (e) => { const u = ctxOf(e.ua).ua; return anonymize ? shortUa(u) : u; };
         const event = (e) => {
             const o = { quand: iso(e.ts), app: e.app, type: e.type, message: e.msg, page: e.page || null, nombre: e.count || 1 };
             if (e.dur != null) o.duree_ms = e.dur;
@@ -453,6 +456,7 @@
             if (e.net) o.reseau = e.net;
             if (e.online === false) o.hors_ligne = true;
             const d = device(e); if (d) o.appareil = d;
+            const cx = ctxOf(e.ua).ctx; if (cx) o.contexte = cx;
             if (e.stack) o.trace = e.stack;
             return o;
         };

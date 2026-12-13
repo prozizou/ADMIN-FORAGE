@@ -153,7 +153,9 @@
             if (dur != null) ev.dur = dur;
             if (extra.path) ev.path = trunc(extra.path, 200);
             if (extra.stack) ev.stack = trunc(extra.stack, 2000);
-            try { if (root.navigator) ev.ua = trunc(root.navigator.userAgent, 200); } catch (_) {}
+            // v110 : contexte d'ouverture en tête (application installée ou onglet du navigateur, adresse du site) :
+            // deux contextes ont chacun leurs copies locales et leur version ; le Suivi doit pouvoir les distinguer.
+            try { if (root.navigator) ev.ua = trunc(openContext() + root.navigator.userAgent, 200); } catch (_) {}
             try { var cn = root.navigator && root.navigator.connection; if (cn && cn.effectiveType) ev.net = trunc(cn.effectiveType, 20); } catch (_) {}
             ev._k = key;
             ev._id = eventId(ev.ts);
@@ -395,12 +397,23 @@
         else record('lag', 'Interface bloquée (≥ ' + CFG.lagMs + ' ms)', { dur: ms });
     }
 
+    function openContext() {
+        var mode = 'navigateur';
+        try { if ((root.matchMedia && root.matchMedia('(display-mode: standalone)').matches) || (root.navigator && root.navigator.standalone)) mode = 'appli'; } catch (_) {}
+        var host = '';
+        try { host = String((root.location && root.location.host) || ''); } catch (_) {}
+        return '[' + mode + (host ? ' ' + host : '') + '] ';
+    }
+
     // Version installée : nom du cache du service worker (asufor-cache-v90, asufor-v13.10.0…).
     function detectVersion() {
         if (version || !root.caches || !root.caches.keys) return;
         try {
             root.caches.keys().then(function (keys) {
-                var v = (keys || []).filter(function (k) { return /^asufor-(cache-)?v/.test(k); }).sort().pop();
+                // v110 : tri NUMÉRIQUE (avant : tri alphabétique, « v92 » passait devant « v109 »).
+                var num = function (k) { return (String(k).match(/\d+/g) || []).map(Number); };
+                var cmp = function (a, b) { var x = num(a), y = num(b); for (var i = 0; i < Math.max(x.length, y.length); i++) { var d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
+                var v = (keys || []).filter(function (k) { return /^asufor-(cache-)?v/.test(k); }).sort(cmp).pop();
                 if (v) version = v.replace(/^asufor-(cache-)?/, '');
             }, function () {});
         } catch (_) {}

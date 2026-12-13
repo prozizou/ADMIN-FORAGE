@@ -538,17 +538,23 @@ function closeReceiptDetails() {
     receiptModal = null;
     document.getElementById('show-receipts').focus({preventScroll:true});
 }
+const RECEIPT_NUM = new Intl.NumberFormat('fr-FR');
+const RECEIPT_DATE = new Intl.DateTimeFormat('fr-FR', {day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'Africa/Dakar'});
 function renderReceiptDetails() {
     if (!receiptModal || !receiptModal.el.isConnected) { receiptModal = null; return; }
     if (!receiptDetails) { closeReceiptDetails(); return; }
     const {payments, encaisse, periodLabel} = receiptDetails;
-    const money = amount => Math.round(Number(amount) || 0).toLocaleString('fr-FR') + ' F';
+    const money = amount => RECEIPT_NUM.format(Math.round(Number(amount) || 0)) + ' F';
+    // v111 : un seul calcul de compte par client (avant : un par versement) et des formats créés une seule
+    // fois — « Voir les versements » bloquait l'écran (~1,5 s relevé par le Suivi sur le téléphone).
+    const S = ComptaUI.getState(), accounts = new Map();
+    const accountOf = cid => { if (!accounts.has(cid)) accounts.set(cid, Compta.computeAccount(S, cid)); return accounts.get(cid); };
     const rows = [...payments].sort((a,b) => Date.parse(b.date_paiement) - Date.parse(a.date_paiement)).map(payment => {
         const record = storeReleves[payment.compteur_id] || {};
         const client = payment.client || record.name || 'Client non renseigné';
-        const accountPayment = Compta.computeAccount(ComptaUI.getState(), payment.compteur_id).paiements.find(p => p.paiement_id === payment.paiement_id);
+        const accountPayment = accountOf(payment.compteur_id).paiements.find(p => p.paiement_id === payment.paiement_id);
         const unallocated = accountPayment ? accountPayment.disponible : 0;
-        const date = new Date(payment.date_paiement).toLocaleString('fr-FR', {day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'Africa/Dakar'});
+        const date = RECEIPT_DATE.format(new Date(payment.date_paiement));
         return `<li><div><strong>${escHtml(client)}</strong><span>${escHtml(date)}</span>${unallocated > 0 ? `<span class="receipt-warning">À vérifier : ${money(unallocated)} non affectés aux factures.</span>` : ''}</div><b>${money(payment.montant)}</b></li>`;
     }).join('');
     const html = `<h3 id="receipt-title">Versements encaissés</h3><p class="cui-sub">${escHtml(periodLabel)}</p><p class="receipt-total">${payments.length} versement${payments.length === 1 ? '' : 's'} · <strong>${money(encaisse)}</strong></p><p class="cui-sub">Les versements règlent les arriérés et la consommation déjà relevée, en une fois ou par tranches. Les anciennes sommes non affectées sont signalées pour vérification.</p><ul class="receipt-list">${rows || '<li>Aucun versement pour cette période.</li>'}</ul><div class="cui-act"><button type="button" class="cui-primary" id="close-receipts">Fermer</button></div>`;
@@ -893,6 +899,14 @@ window.applyFilter = function() {
     if (copy) {
         renderPhoneCopyNotice(copy);
         document.querySelectorAll('.btn-export[data-requires-statistics]').forEach(button => { button.disabled = true; });
+    } else {
+        // v110 : en ligne, tant que la copie du téléphone n'est pas confirmée par le serveur (clients modifiés
+        // ailleurs en cours de relecture), les montants affichés sont datés au lieu de paraître à jour.
+        const lc = ComptaUI.localCopy && ComptaUI.localCopy();
+        if (lc && !lc.synced) {
+            renderPhoneCopyNotice(lc);
+            document.getElementById('stats-loading').classList.add('phone-copy');
+        }
     }
     if (!ComptaUI.isMigrated() && !backupsLoaded) document.querySelectorAll('[data-requires-statistics]').forEach(button => { button.disabled = true; });
     const selectedId = document.getElementById('agent-spinner').value || 'all';
