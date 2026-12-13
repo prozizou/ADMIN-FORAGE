@@ -893,6 +893,14 @@ window.applyFilter = function() {
     if (copy) {
         renderPhoneCopyNotice(copy);
         document.querySelectorAll('.btn-export[data-requires-statistics]').forEach(button => { button.disabled = true; });
+    } else {
+        // v110 : en ligne, tant que la copie du téléphone n'est pas confirmée par le serveur (clients modifiés
+        // ailleurs en cours de relecture), les montants affichés sont datés au lieu de paraître à jour.
+        const lc = ComptaUI.localCopy && ComptaUI.localCopy();
+        if (lc && !lc.synced) {
+            renderPhoneCopyNotice(lc);
+            document.getElementById('stats-loading').classList.add('phone-copy');
+        }
     }
     if (!ComptaUI.isMigrated() && !backupsLoaded) document.querySelectorAll('[data-requires-statistics]').forEach(button => { button.disabled = true; });
     const selectedId = document.getElementById('agent-spinner').value || 'all';

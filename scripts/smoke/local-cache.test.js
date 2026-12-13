@@ -50,7 +50,15 @@ async function reopen(page, base, tree) {
         const t2 = JSON.parse(JSON.stringify(await page.evaluate(() => window.__DB.tree)));
         const f = t2.Asufor[FA];
         apply(t2, Compta.buildPaymentOps({ ...Compta.emptyState(), ...f }, { paths, compteurId: 'c2', montant: 1000, mode: 'especes', numero_recu: 'R-LC1', releve: f.compteurs.c2, user, now: new Date().toISOString(), newId }).updates);
-        await reopen(page, base, t2);
+        await page.evaluate(t => sessionStorage.setItem('__tree', JSON.stringify(t)), t2);
+        await page.addInitScript(p => { if (sessionStorage.getItem('__slowOnce')) { sessionStorage.removeItem('__slowOnce'); window.__DB.delays[p] = 1500; } }, paths.factures);
+        await page.evaluate(() => sessionStorage.setItem('__slowOnce', '1'));
+        await page.goto(base + '/statistiques/stats.html');
+        await page.waitForFunction(() => document.getElementById('stats-summary')?.getAttribute('aria-busy') === 'false');
+        // v110 : copie affichée mais pas encore confirmée par le serveur → montants datés « mise à jour en cours ».
+        assert.match(await page.locator('#stats-loading-message').innerText(), /Montants enregistrés sur ce téléphone \(\d\d\/\d\d à \d\d:\d\d\) — mise à jour en cours/);
+        assert.ok(await page.locator('#stats-loading.phone-copy').isVisible());
+        await page.waitForFunction(() => document.getElementById('stats-loading').hidden, null, { timeout: 8000 });
         await page.waitForFunction(v => Number(document.querySelector('[data-counter-id="c2"] .citem-amt').textContent.replace(/\D/g, '')) === v, c2 - 1000);
         assert.equal(await amount(page, 'c1'), c1);
         const second = await net(page);

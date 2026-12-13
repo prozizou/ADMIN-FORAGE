@@ -37,6 +37,7 @@ const day = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1)
             assert.equal(by('perf').length, 1);
             const d = by('crash')[0].data;
             assert.equal(d.app, 'admin'); assert.equal(d.forageKey, FA); assert.equal(d.role, 'président'); assert.equal(d.page, '/counter/list.html');
+            assert.match(d.ua, /^\[navigateur 127\.0\.0\.1:\d+\] Mozilla/, 'contexte d\'ouverture en tête de l\'appareil');
             assert.ok(Object.keys(d).every(k => ['app','type','msg','ts','page','count','online','ver','forageKey','role','user','dur','path','stack','ua','net'].includes(k)), 'champs autorisés par les règles');
             console.log('  ✓ capture : plantage, erreur agrégée, lecture lente/échouée, ouverture de page');
             // Changement de page pendant un envoi : la page suivante renvoie la file locale encore pleine.
