@@ -30,6 +30,7 @@
     <script src="../billing.js"></script>
     <!-- ✅ v7 : grand livre comptable (arriérés et avances depuis les factures / paiements) -->
     <script src="../compta.js"></script>
+    <script src="../compta-cache.js"></script>
     <script src="../compta-ui.js"></script>
     <!-- ✅ Multi-forage : résolution des chemins (mode legacy = chemins actuels) -->
     <script src="../admin-config.js"></script>
@@ -189,6 +190,8 @@
            d'environ un tiers) pour parcourir beaucoup plus de clients à
            l'écran sans donner une impression de vide. */
         .list-container { max-width:900px; margin:auto; }
+        /* v113 : les factures hors de l'écran ne sont mises en page qu'en s'en approchant (liste de ~400 cartes). */
+        @media screen { .facture-item { content-visibility:auto; contain-intrinsic-size:auto 76px; } }
         .facture-item {
             background:var(--card-dark); padding:12px 16px; border-radius:16px;
             margin-bottom:8px; display:flex; justify-content:space-between; align-items:center;
@@ -569,7 +572,7 @@
 ════════════════════════════════════════════════════ -->
 <script type="module">
     import { initializeApp }       from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-    import { getDatabase, goOffline, goOnline, ref, onValue, get, set, update, push } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
+    import { getDatabase, goOffline, goOnline, ref, onValue, get, set, update, push, query, orderByChild, equalTo, startAt } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-database.js";
     import { getAuth, onAuthStateChanged }    from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 
     // ✅ Vérification de la session
@@ -628,7 +631,9 @@
     let unsubArchives = null;
 
     // ── Formateurs ──
-    const fPrice = (val) => new Intl.NumberFormat('fr-FR').format(Math.round(val)) + " FCFA";
+    // v113 (Suivi : écran figé jusqu'à 1,1 s) : un seul formateur, au lieu d'un nouveau par montant (~1 200 par liste).
+    const PRICE_FORMAT = new Intl.NumberFormat('fr-FR');
+    const fPrice = (val) => PRICE_FORMAT.format(Math.round(val)) + " FCFA";
 
     // ── Skeleton loader (chargement/changement de mois) ──
     const SKELETON_HTML = Array.from({ length: 4 }).map(() =>
@@ -806,7 +811,8 @@
         } catch (err) { onError(err); }
     }
 
-    function invoicesReady() { return ledgerReady && freshData && !dataError && (!needArchives() || (archivesReady && !archivesError)); }
+    function copyConfirmed() { const lc = window.ComptaUI.localCopy && window.ComptaUI.localCopy(); return !lc || lc.synced; }
+    function invoicesReady() { return ledgerReady && copyConfirmed() && freshData && !dataError && (!needArchives() || (archivesReady && !archivesError)); }
 
     function schedulePrintRender() {
         if (printRenderQueued) return;
@@ -921,6 +927,7 @@
         const selectedMonthStr = currentSelectedMonth === "actuel" ? "9999-99" : currentSelectedMonth;
         const listContainer    = document.getElementById('list-container');
         listContainer.innerHTML = "";
+        const cards = document.createDocumentFragment();   // une seule insertion dans la page (une mise en page)
         dataCache = {};
         const agentsMap = new Map();
 
@@ -1026,8 +1033,9 @@
                         ${checkboxHtml}
                     </div>
                 </div>`;
-            listContainer.appendChild(div);
+            cards.appendChild(div);
         });
+        listContainer.appendChild(cards);
 
         // ── Mise à jour du filtre agents ──
         const releveurSelect = document.getElementById('releveurFilter');
@@ -1293,7 +1301,11 @@
             if (window.AsuforLoader) AsuforLoader.show('Chargement des factures…');
             loadForageBranding();
             // ✅ v7 : grand livre (lecture continue) — re-rendu dès qu'il est chargé ou qu'il change.
-            window.ComptaUI.init({ db, ref, get, update, push, onValue, P, session, getUid: () => auth.currentUser && auth.currentUser.uid });
+            // v113 (Suivi : 1,1 Mo retéléchargé à chaque ouverture, 3,4 à 3,7 s en 3G) : même copie de la comptabilité
+            // sur le téléphone que Statistiques ; seuls les clients modifiés sont relus. On n'imprime qu'une fois
+            // la copie confirmée par le serveur (voir invoicesReady).
+            window.ComptaUI.init({ db, ref, get, update, push, onValue, P, session, getUid: () => auth.currentUser && auth.currentUser.uid,
+                localCache: window.AsuforComptaCache ? { store: window.AsuforComptaCache, query, orderByChild, equalTo, startAt } : null });
             window.ComptaUI.subscribe((st, mig, ready, info) => {
                 ledgerReady = ready && (!info || info.status === 'ready');
                 ledgerError = !!info && (info.status === 'error' || info.status === 'degraded');

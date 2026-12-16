@@ -367,6 +367,9 @@
     }
     function scheduleSave() {
         if (!useLocalCache() || !ready) return;
+        // v113 : la copie qui vient d'être lue n'est réenregistrée qu'une fois confirmée par le serveur
+        // (avant : réécrite telle quelle 3 s après l'ouverture — 1 Mo recopié — avec une date trompeuse hors connexion).
+        if (delta && !delta.synced) return;
         clearTimeout(live.saveT);
         live.saveT = setTimeout(function () {
             if (!ready || !live.S) return;
