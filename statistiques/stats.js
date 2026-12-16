@@ -891,6 +891,33 @@ function renderPendingStatistics() {
     renderPendingList();
 }
 
+// v113 : pendant la frappe, la liste est filtrée quand la saisie marque une courte pause (et non à chaque lettre).
+let filterSoonTimer = 0;
+window.applyFilterSoon = function () { clearTimeout(filterSoonTimer); filterSoonTimer = setTimeout(() => window.applyFilter(), 180); };
+// v113 : calculs de cartes gardés par relevé (voir applyFilter) et index du grand livre calculés une fois par état.
+const cardFigures = new WeakMap();
+const CARD_FIGURES = ['conso', 'avance', 'arriereRegle', 'calculatedAmount', 'arriere', 'totalDu', 'estSolde', 'factureStatut', 'hasAnomalie', 'hasValidPayment'];
+let paidCountersMemo = { S: null, migrated: null, set: null };
+function paidCounters(S, migrated) {
+    if (paidCountersMemo.S === S && paidCountersMemo.migrated === migrated) return paidCountersMemo.set;
+    const set = new Set();
+    if (migrated) Object.values(S.paiements || {}).forEach(p => { if (p.statut === 'valide') set.add(p.compteur_id); });
+    paidCountersMemo = { S, migrated, set };
+    return set;
+}
+/** Affectations des paiements valides, par facture affectée (non annulée) : facture_id → [affectations du paiement]. */
+let affByFactureMemo = { S: null, map: null };
+function affectationsByFacture(S) {
+    if (affByFactureMemo.S === S) return affByFactureMemo.map;
+    const map = {};
+    Object.keys(S.affectations || {}).forEach(pid => {
+        const m = S.affectations[pid] || {}, pay = (S.paiements || {})[pid];
+        if (!pay || pay.statut !== 'valide') return;
+        Object.keys(m).forEach(fid => { if (m[fid] && m[fid].statut !== 'annulee') (map[fid] ||= []).push(m); });
+    });
+    affByFactureMemo = { S, map };
+    return map;
+}
 window.applyFilter = function() {
     if (!displayReady()) { renderPendingStatistics(); return; }
     const copy = phoneCopy();
@@ -945,11 +972,18 @@ window.applyFilter = function() {
     // conditionne le bouton « Annuler encaissement » (président uniquement, voir comptaButtons). Toujours
     // calculé depuis l'état comptable réel — indépendant de ledgerMode, qui ne régit que les montants
     // AFFICHÉS sur la carte d'une archive antérieure à la clôture de migration.
-    const compteursAvecPaiement = new Set();
-    if (migrated) Object.values(S.paiements || {}).forEach(p => { if (p.statut === 'valide') compteursAvecPaiement.add(p.compteur_id); });
+    const compteursAvecPaiement = paidCounters(S, migrated);
 
     // Montants de chaque carte : TOUJOURS via billing.js / compta.js (aucun calcul métier ici).
     filteredBase.forEach(item => {
+        // v113 (Suivi : écran figé 0,3 à 1,2 s) : montants de la carte réutilisés tant que la comptabilité,
+        // le relevé et la période n'ont pas changé — recherche, filtres et tri ne refont plus tous les calculs.
+        const source = storeReleves[item.key];
+        const memo = source && cardFigures.get(source);
+        if (memo && memo.S === S && memo.monthSel === monthSel && memo.ledgerMode === ledgerMode && memo.backups === indexedBackups && memo.backupsLoaded === backupsLoaded) {
+            Object.assign(item, memo.fields);
+            return;
+        }
         const cur = window.Billing.computeCurrent(item);
         item.conso = cur.conso;                               // 0 si anomalie de relevé
         item.avance = 0;
@@ -978,12 +1012,8 @@ window.applyFilter = function() {
                 // Arriérés réglés par les mêmes versements que cette facture.
                 const fid = Compta.factureId(monthSel, item.key);
                 const cycleOf = {}; acc.factures.forEach(x => { cycleOf[x.facture_id] = x.cycle; });
-                item.arriereRegle = Object.keys(S.affectations || {}).reduce((t, pid) => {
-                    const m = S.affectations[pid] || {};
-                    const pay = (S.paiements || {})[pid];
-                    if (!pay || pay.statut !== 'valide' || !m[fid] || m[fid].statut === 'annulee') return t;
-                    return t + Object.keys(m).reduce((u, k) => u + (k !== fid && m[k] && m[k].statut !== 'annulee' && cycleOf[k] && cycleOf[k] < monthSel ? (Number(m[k].montant) || 0) : 0), 0);
-                }, 0);
+                item.arriereRegle = (affectationsByFacture(S)[fid] || []).reduce((t, m) =>
+                    t + Object.keys(m).reduce((u, k) => u + (k !== fid && m[k] && m[k].statut !== 'annulee' && cycleOf[k] && cycleOf[k] < monthSel ? (Number(m[k].montant) || 0) : 0), 0), 0);
             } else {
                 item.calculatedAmount = 0;
                 item.factureStatut = null;
@@ -1003,6 +1033,8 @@ window.applyFilter = function() {
         item.estSolde = item.estSolde && parseFloat(item.new_index || 0) > 0 && !cur.anomalie;
         item.hasAnomalie = (parseFloat(item.new_index || 0) > 0 && cur.anomalie) || window.Billing.isUnusualConsumption(item);
         item.hasValidPayment = compteursAvecPaiement.has(item.key);
+        if (source) cardFigures.set(source, { S, monthSel, ledgerMode, backups: indexedBackups, backupsLoaded,
+            fields: Object.fromEntries(CARD_FIGURES.map(k => [k, item[k]])) });
     });
 
     currentFilteredData = filteredBase.filter(item => {
@@ -1349,17 +1381,17 @@ function measureActionLabels(labels) {
     });
 }
 const actionLabelObserver = window.ResizeObserver ? new ResizeObserver(entries => measureActionLabels(entries.map(entry => entry.target))) : null;
-function syncActionLabels(list) {
-    const current = new Set(list.querySelectorAll('.action-label'));
-    actionLabels.forEach(label => {
-        if (!current.has(label)) { if (actionLabelObserver) actionLabelObserver.unobserve(label); actionLabels.delete(label); }
+// v113 : seules les cartes construites ou modifiées sont parcourues (avant : toute la liste à chaque lot).
+function syncActionLabels(cards, cleanup) {
+    if (cleanup) actionLabels.forEach(label => {
+        if (!label.isConnected) { if (actionLabelObserver) actionLabelObserver.unobserve(label); actionLabels.delete(label); }
     });
-    current.forEach(label => {
+    cards.forEach(card => card.querySelectorAll('.action-label').forEach(label => {
         if (actionLabels.has(label)) return;
         actionLabels.add(label);
         if (actionLabelObserver) actionLabelObserver.observe(label);
         else measureActionLabel(label);
-    });
+    }));
 }
 if (!actionLabelObserver) window.addEventListener('resize', () => actionLabels.forEach(measureActionLabel));
 
@@ -1413,7 +1445,10 @@ document.getElementById('releves-list').addEventListener('click', event => {
 
 // v106 : rendu découpé. Les cartes sont construites par lots de RENDER_BATCH avec une pause entre deux lots
 // (l'écran reste réactif) ; « Charger plus » ajoute seulement les nouvelles cartes, sans refaire les autres.
-const RENDER_BATCH = 15;
+// v113 (Suivi : écran figé 0,3 à 1,2 s sur les téléphones modestes) : un lot s'arrête dès ~12 ms de travail,
+// et une carte inchangée est reprise telle quelle, sans reconstruire son HTML.
+const RENDER_BATCH = 60;
+const RENDER_BUDGET_MS = 12;
 let renderGen = 0, renderBusy = false, renderedData = null, renderedCount = 0;
 const nextSlice = fn => setTimeout(fn, 0);
 function renderList(opts) {
@@ -1428,23 +1463,31 @@ function renderList(opts) {
     const gen = ++renderGen;
     const start = append ? renderedCount : 0;
     const wanted = new Set(append ? [...listDiv.children] : []);
+    let fresh = [];
     let cursor = append ? null : listDiv.firstElementChild;
     function placeCard(card) {
         wanted.add(card);
         if (card === cursor) cursor = cursor.nextElementSibling;
         else listDiv.insertBefore(card, cursor);
     }
-    function appendCard(candidate, key) {
+    function appendCard(draft, key) {
+        const source = draft.className + '\u0001' + draft.innerHTML;
+        const previous = previousCards.get(key);
+        if (previous && previous.__asuforSource === source) { placeCard(previous); return; }
+        const candidate = document.createElement('div');
+        candidate.className = draft.className;
+        candidate.innerHTML = draft.innerHTML;
         candidate.dataset.counterId = key;
         compactActions(candidate, key);
-        const previous = previousCards.get(key);
         const markup = candidate.innerHTML;
         const card = previous || candidate;
         if (previous && (previous.__asuforMarkup !== markup || previous.className !== candidate.className)) {
             previous.className = candidate.className;
             previous.innerHTML = markup;
-        }
+            fresh.push(previous);
+        } else if (!previous) fresh.push(candidate);
         card.__asuforMarkup = markup;
+        card.__asuforSource = source;
         placeCard(card);
     }
     document.getElementById('item-count').innerText = `${currentFilteredData.length} élément(s) trouvé(s)`;
@@ -1467,7 +1510,7 @@ function renderList(opts) {
         const isIndexError = hasIndex && realConso < 0;
         const isNotRead = !hasIndex;
         const zoneName = esc(zoneOf(item));
-        const div = document.createElement('div');
+        const div = { className: '', innerHTML: '' };   // brouillon : analysé seulement si la carte a changé
 
         // ✅ Anomalie minimale au niveau du compteur : la seule information
         // utile est la raison (texte libre saisi par l'agent) pour laquelle
@@ -1650,16 +1693,17 @@ function renderList(opts) {
     const data = currentFilteredData;
     function finish() {
         [...listDiv.children].forEach(card => { if (!wanted.has(card)) card.remove(); });
-        syncActionLabels(listDiv);
+        syncActionLabels(fresh, true); fresh = [];
         renderedData = data; renderedCount = start + dataToShow.length; renderBusy = false;
         updateLoadMore();
     }
     renderBusy = true;
     (function batch(from) {
         if (gen !== renderGen) return;                  // un rendu plus récent a pris le relais
-        const end = Math.min(dataToShow.length, from + RENDER_BATCH);
-        for (let i = from; i < end; i++) renderItem(dataToShow[i]);
-        if (end < dataToShow.length) { syncActionLabels(listDiv); nextSlice(() => batch(end)); }
+        const t0 = performance.now();
+        let end = from;
+        while (end < dataToShow.length && end - from < RENDER_BATCH && (end === from || performance.now() - t0 < RENDER_BUDGET_MS)) renderItem(dataToShow[end++]);
+        if (end < dataToShow.length) { syncActionLabels(fresh); fresh = []; nextSlice(() => batch(end)); }
         else finish();
     })(0);
 }
