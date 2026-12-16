@@ -71,6 +71,36 @@
         if (!S[RO]) Object.defineProperty(S, RO, { value: { idx: null }, enumerable: false });
         return S;
     }
+    /**
+     * v113 — État réduit à UN client, pour construire ses opérations (encaissement, annulation, avis) sans recopier
+     * toute la comptabilité du village : Tx copie l'état reçu (~1 Mo, écran figé 0,5 à 0,8 s sur un téléphone
+     * modeste, et à chaque chiffre tapé pour l'aperçu). Contient tout ce que le calcul du client peut lire :
+     * ses factures, paiements, ajustements et solde ; les affectations de ses paiements ET toutes celles qui visent
+     * ses factures (avec les paiements et factures qu'elles relient, même si une donnée incohérente les rattache
+     * à un autre client). Les opérations obtenues sont identiques à celles construites sur l'état complet
+     * (vérifié par compta.test.js). Rien n'est copié : les enregistrements sont partagés, Tx les copie.
+     */
+    function clientState(S, cid) {
+        S = normState(S);
+        var out = { factures: {}, paiements: {}, affectations: {}, ajustements: {}, soldes: {} };
+        Object.keys(S.factures).forEach(function (fid) { var f = S.factures[fid]; if (f && f.compteur_id === cid) out.factures[fid] = f; });
+        Object.keys(S.paiements).forEach(function (pid) { var p = S.paiements[pid]; if (p && p.compteur_id === cid) out.paiements[pid] = p; });
+        Object.keys(S.affectations).forEach(function (pid) {
+            var m = S.affectations[pid];
+            if (!m) return;
+            var linked = !!out.paiements[pid] || Object.keys(m).some(function (fid) { return !!out.factures[fid]; });
+            if (!linked) return;
+            out.affectations[pid] = m;
+            if (S.paiements[pid]) out.paiements[pid] = S.paiements[pid];
+            Object.keys(m).forEach(function (fid) { if (S.factures[fid]) out.factures[fid] = S.factures[fid]; });
+        });
+        Object.keys(S.ajustements).forEach(function (aid) {
+            var j = S.ajustements[aid];
+            if (j && (j.compteur_id === cid || out.factures[j.facture_id])) out.ajustements[aid] = j;
+        });
+        if (S.soldes[cid] !== undefined) out.soldes[cid] = S.soldes[cid];
+        return out;
+    }
     function pushTo(map, k, v) { (map[k] || (map[k] = [])).push(v); }
     function indexOf(S) {
         var ro = S && S[RO];
@@ -1011,7 +1041,7 @@
         MODES: MODES, MODES_LABEL: MODES_LABEL, TYPES_AJUSTEMENT: TYPES_AJUSTEMENT, STATUTS_FACTURE: STATUTS_FACTURE,
         emptyState: emptyState, normState: normState, pathsFor: pathsFor, factureId: factureId,
         detectProbleme: detectProbleme, buildFacture: buildFacture,
-        readOnlyState: readOnlyState,
+        readOnlyState: readOnlyState, clientState: clientState,
         factureState: factureState, computeAccount: computeAccount, planAllocations: planAllocations,
         amountDueNow: amountDueNow, accountAmountDue: accountAmountDue, validateReadingPayments: validateReadingPayments, invoiceAmountDue: invoiceAmountDue, soldeCache: soldeCache,
         buildPaymentOps: buildPaymentOps, buildInvoicePaymentOps: buildInvoicePaymentOps, buildPaymentCancelOps: buildPaymentCancelOps,

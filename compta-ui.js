@@ -560,6 +560,12 @@
      * Exécute une opération comptable : relit l'état frais, construit les écritures avec compta.js,
      * les applique en une fois. build(S) doit renvoyer { updates, ... }.
      */
+    /**
+     * v113 (Suivi : écran figé à l'encaissement) : les opérations d'UN client sont construites sur l'état réduit
+     * à ce client (Compta.clientState) — mêmes écritures, sans recopier toute la comptabilité du village.
+     */
+    function forClient(S, cid) { return cid && C.clientState ? C.clientState(S, cid) : S; }
+    function paymentClient(S, pid) { var p = (S.paiements || {})[pid]; return p ? p.compteur_id : null; }
     function run(build) {
         return reload().then(function (S) {
             var r = build(S, { paths: paths, user: user(), now: new Date().toISOString(), newId: newId });
@@ -666,7 +672,7 @@
             if (m.q('#cui-montant').value === '') return;
             try {
                 check(amount, due);
-                var result = C.buildInvoicePaymentOps(getState(), Object.assign({}, values(amount), {
+                var result = C.buildInvoicePaymentOps(forClient(getState(), o.compteurId), Object.assign({}, values(amount), {
                     paths: paths, user: user(), now: new Date().toISOString(), newId: function () { return 'apercu'; }
                 }));
                 m.q('#cui-prev').textContent = (cible() === 'tous' ? '' : 'Reste de ce mois : ' + fcfa(due) + ' · ') + 'Après ce versement : ' + fcfa(remaining(result));
@@ -697,7 +703,7 @@
                     return { updates: {}, paiementId: pid, apres: C.computeAccount(S, o.compteurId) };
                 }
                 check(amount, dueFor(C.invoiceAmountDue(S, o.compteurId, o.releve), cible()));
-                return C.buildInvoicePaymentOps(S, Object.assign({}, base, values(amount)));
+                return C.buildInvoicePaymentOps(forClient(S, o.compteurId), Object.assign({}, base, values(amount)));
             }).then(function (result) {
                 saving = false;
                 var box = m.el.querySelector('.cui-box');
@@ -798,7 +804,7 @@
             var btn = m.q('#cui-yes');
             btn.disabled = true;
             run(function (S, base) {
-                return C.buildPaymentCancelOps(S, Object.assign({}, base, { paiementId: sel.value, motif: motif, releve: o.releve, signaler: signaler, client: o.client }));
+                return C.buildPaymentCancelOps(forClient(S, paymentClient(S, sel.value)), Object.assign({}, base, { paiementId: sel.value, motif: motif, releve: o.releve, signaler: signaler, client: o.client }));
             }).then(function (r) {
                 var box = m.el.querySelector('.cui-box');
                 box.innerHTML = '<h3>✅ Paiement annulé</h3>' +
@@ -879,7 +885,7 @@
                         card.querySelector('.cui-err').textContent = '';
                         Promise.resolve(decision === 'restaure' && o.getReleve ? o.getReleve(a.compteur_id) : null).catch(function () { return null; }).then(function (releve) {
                             return run(function (S, base) {
-                                return C.buildCancelReviewOps(S, Object.assign({}, base, { paiementId: pid, avis: a, decision: decision, releve: releve }));
+                                return C.buildCancelReviewOps(forClient(S, paymentClient(S, pid)), Object.assign({}, base, { paiementId: pid, avis: a, decision: decision, releve: releve }));
                             });
                         }).then(function () {
                             if (o.onDone) o.onDone(decision, a);

@@ -608,6 +608,54 @@ test('migration : une facture par ligne d\'archive impayée, aucun paiement cré
     assert.strictEqual(again.resume.nb_factures_migrees, 0);
 });
 
+test('v113 : opérations construites sur l\'état réduit au client = mêmes écritures que sur l\'état complet', () => {
+    const db = newDb();
+    const N = 8, cids = Array.from({ length: N }, (_, i) => 'c' + (i + 1));
+    const rels = (k) => Object.fromEntries(cids.map((c, i) => [c, rel(k * 10 + i, (k + 1) * 10 + i + (i % 3))]));
+    close(db, '2026-06', rels(0)); close(db, '2026-07', rels(1)); close(db, '2026-08', rels(2));
+    const releves = Object.fromEntries(cids.map((c, i) => [c, rel(30 + i, 34 + i + (i % 4))]));
+    const pays = [];
+    cids.forEach((c, i) => {
+        pays.push(pay(db, c, 1000 + i * 250, { source: 'versement', releve: releves[c] }));
+        if (i % 2) pays.push(pay(db, c, 500, { source: 'versement', releve: releves[c], cible: '2026-08_' + c }));
+        if (i % 3 === 0) pays.push(pay(db, c, 300, { source: 'versement', releve: releves[c], cible: 'releve' }));
+    });
+    // Annulation signalée puis rétablie (c2), annulation confirmée (c3), ajustement (c4).
+    apply(db, C.buildPaymentCancelOps(state(db), { paths: P, paiementId: pays[1].paiementId, motif: 'Erreur', user: USER_T, now: tick(), newId, signaler: true }).updates);
+    apply(db, C.buildCancelReviewOps(state(db), { paths: P, paiementId: pays[1].paiementId, avis: getAt(db.tree, P.annulations + '/' + pays[1].paiementId), decision: 'restaure', releve: releves.c2, user: USER_P, now: tick(), newId }).updates);
+    const forC3 = pays.find(r => getAt(db.tree, P.paiements + '/' + r.paiementId).compteur_id === 'c3');
+    apply(db, C.buildPaymentCancelOps(state(db), { paths: P, paiementId: forC3.paiementId, motif: 'Doublon', user: USER_T, now: tick(), newId, signaler: true }).updates);
+    const S = state(db);
+    const fixed = '2026-09-02T10:00:00.000Z';
+    const gen = () => { let k = 0; return () => 'v113-' + (++k); };
+    const both = (cid, build) => {
+        const run = St => { try { return { ok: build(St, { paths: P, user: USER_T, now: fixed, newId: gen() }).updates }; } catch (e) { return { err: e.message }; } };
+        const full = run(S), part = run(C.clientState(S, cid));
+        assert.deepStrictEqual(part, full, cid);
+        return full;
+    };
+    let checked = 0;
+    cids.forEach(cid => {
+        const releve = releves[cid];
+        const du = C.amountDueNow(S, cid, releve);
+        const opts = [undefined, 'releve'].concat(C.computeAccount(S, cid).factures.filter(f => f.reste_a_payer > 0).map(f => f.facture_id));
+        opts.forEach(cible => [1, 250, du.total_du, du.total_du + 1].forEach(m => {
+            both(cid, (St, b) => C.buildInvoicePaymentOps(St, Object.assign({}, b, { compteurId: cid, releve, montant: m, mode: 'autre', numero_recu: 'R-x', source: 'versement', paiementId: 'pX', cible })));
+            checked++;
+        }));
+        Object.values(S.paiements).filter(p => p.compteur_id === cid).forEach(p => {
+            both(cid, (St, b) => C.buildPaymentCancelOps(St, Object.assign({}, b, { paiementId: p.paiement_id, motif: 'Test', releve, signaler: true })));
+            checked++;
+        });
+    });
+    const avis = getAt(db.tree, P.annulations + '/' + forC3.paiementId);
+    ['restaure', 'confirme'].forEach(decision => both('c3', (St, b) => C.buildCancelReviewOps(St, Object.assign({}, b, { paiementId: forC3.paiementId, avis, decision, releve: releves.c3 }))));
+    assert.ok(checked > 60, String(checked));
+    // L'état réduit ne contient que le client (et ce que ses écritures relient).
+    const c1 = C.clientState(S, 'c1');
+    assert.ok(Object.values(c1.factures).every(f => f.compteur_id === 'c1') && Object.keys(c1.soldes).join() === 'c1');
+});
+
 const REAL = process.env.COMPTA_JSON;
 if (REAL && fs.existsSync(REAL)) {
     test('migration sur l\'export réel : total recalculé depuis les archives, identique au calcul historique', () => {
