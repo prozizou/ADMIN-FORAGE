@@ -242,7 +242,7 @@ window.encaisser = async function(key) {
         client: item.name || '',
         numero: item.numero_compteur || '',
         recuUrl: (pid) => `../compte/recu.html?p=${encodeURIComponent(pid)}`,
-        onDone: () => { showToast("✅ Encaissement enregistré."); window.applyFilter(); }
+        onDone: () => { showToast("✅ Encaissement enregistré."); scheduleStatisticsRender(); }
     });
 };
 
@@ -255,7 +255,7 @@ window.annulerEncaissement = async function(key) {
         releve: item,
         client: item.name || '',
         numero: item.numero_compteur || '',
-        onDone: () => { showToast("✅ Paiement annulé : arriérés et statistiques mis à jour."); window.applyFilter(); }
+        onDone: () => { showToast("✅ Paiement annulé : arriérés et statistiques mis à jour."); scheduleStatisticsRender(); }
     });
 };
 
@@ -815,6 +815,7 @@ function renderPhoneCopyNotice(copy) {
     document.getElementById('stats-diagnostic').hidden = true;
 }
 
+// v113 : un seul recalcul de la liste par image, même si l'écriture et la mise à jour de la comptabilité le demandent toutes deux.
 function scheduleStatisticsRender() {
     if (statisticsRenderQueued) return;
     statisticsRenderQueued = true;
@@ -1194,7 +1195,7 @@ function startCancelReviewBanner() {
     if (!box) return;
     const open = () => ComptaUI.openCancellationReview({
         getReleve: k => isArchiveView ? currentReleveFor(k) : Promise.resolve(storeReleves[k] || null),
-        onDone: decision => { showToast(decision === 'restaure' ? '✅ Paiement rétabli.' : '✅ Annulation maintenue.'); window.applyFilter(); }
+        onDone: decision => { showToast(decision === 'restaure' ? '✅ Paiement rétabli.' : '✅ Annulation maintenue.'); scheduleStatisticsRender(); }
     });
     box.addEventListener('click', e => { if (e.target.closest('[data-review]')) open(); });
     cancelReviewStop = ComptaUI.watchCancellations(list => {
