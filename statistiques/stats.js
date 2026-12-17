@@ -820,10 +820,43 @@ function scheduleStatisticsRender() {
     if (statisticsRenderQueued) return;
     statisticsRenderQueued = true;
     requestAnimationFrame(() => {
-        statisticsRenderQueued = false;
         archiveStatus();
-        window.applyFilter();
+        // v115 (Suivi : écran figé ~0,4 s à l'ouverture) : les montants des cartes sont calculés par petits lots
+        // (~12 ms) avant l'affichage, au lieu d'un seul bloc de 393 comptes.
+        warmCardFigures(() => {
+            statisticsRenderQueued = false;
+            window.applyFilter();
+        });
     });
+}
+/** Contexte de calcul des cartes, identique à celui d'applyFilter (période, mode grand livre, archives). */
+function currentFigureCtx() {
+    const monthSel = (document.getElementById('month-filter') || {}).value || 'actuel';
+    const beforeCycle = (monthSel === 'actuel') ? '9999-99' : monthSel;
+    const indexedBackups = getBackupIndex();
+    const currentKeys = {};
+    Object.keys(storeReleves).forEach(k => { currentKeys[k] = true; });
+    const S = ComptaUI.getState();
+    const mig = ComptaUI.getMigration();
+    const migrated = ComptaUI.isMigrated();
+    const cutoff = migrated ? (mig.dernier_cycle || '') : null;
+    const ledgerMode = migrated && (monthSel === 'actuel' || monthSel > cutoff);
+    return { S, monthSel, ledgerMode, indexedBackups, beforeCycle, currentKeys, compteursAvecPaiement: paidCounters(S, migrated) };
+}
+function warmCardFigures(done) {
+    if (!displayReady()) { done(); return; }
+    const keys = Object.keys(storeReleves);
+    let i = 0;
+    (function slice() {
+        try {
+            const ctx = currentFigureCtx(), t0 = performance.now();
+            while (i < keys.length && performance.now() - t0 < 12) {
+                const key = keys[i++];
+                if (storeReleves[key]) cardFiguresFor({ key, ...storeReleves[key] }, ctx);
+            }
+        } catch (e) { console.error(e); i = keys.length; }
+        if (i < keys.length) setTimeout(slice, 0); else done();
+    })();
 }
 
 window.retryStatistics = function () {
@@ -896,7 +929,7 @@ function renderPendingStatistics() {
 let filterSoonTimer = 0;
 window.applyFilterSoon = function () { clearTimeout(filterSoonTimer); filterSoonTimer = setTimeout(() => window.applyFilter(), 180); };
 // v113 : calculs de cartes gardés par relevé (voir applyFilter) et index du grand livre calculés une fois par état.
-const cardFigures = new WeakMap();
+const cardFigures = new Map();
 const CARD_FIGURES = ['conso', 'avance', 'arriereRegle', 'calculatedAmount', 'arriere', 'totalDu', 'estSolde', 'factureStatut', 'hasAnomalie', 'hasValidPayment'];
 let paidCountersMemo = { S: null, migrated: null, set: null };
 function paidCounters(S, migrated) {
@@ -919,6 +952,73 @@ function affectationsByFacture(S) {
     affByFactureMemo = { S, map };
     return map;
 }
+// v115 : montants d'UNE carte (appelé par applyFilter, et par le précalcul découpé de warmCardFigures).
+function cardFiguresFor(item, ctx) {
+    const { S, monthSel, ledgerMode, indexedBackups, beforeCycle, currentKeys, compteursAvecPaiement } = ctx;
+    // v113 (Suivi : écran figé 0,3 à 1,2 s) : montants de la carte réutilisés tant que la comptabilité,
+    // le relevé et la période n'ont pas changé — recherche, filtres et tri ne refont plus tous les calculs.
+    // v115 : repère = contenu du relevé (et non l'objet) : la liste reçue du serveur après celle du téléphone
+    // contient de nouveaux objets aux mêmes valeurs — les montants ne sont pas recalculés pour autant.
+    const source = storeReleves[item.key];
+    const sig = source ? JSON.stringify(source) : null;
+    const memo = sig !== null && cardFigures.get(item.key);
+    if (memo && memo.sig === sig && memo.S === S && memo.monthSel === monthSel && memo.ledgerMode === ledgerMode && memo.backups === indexedBackups && memo.backupsLoaded === backupsLoaded) {
+        Object.assign(item, memo.fields);
+        return;
+    }
+    const cur = window.Billing.computeCurrent(item);
+    item.conso = cur.conso;                               // 0 si anomalie de relevé
+    item.avance = 0;
+    item.arriereRegle = 0;
+    if (ledgerMode && monthSel === 'actuel') {
+        const du = Compta.amountDueNow(S, item.key, item);
+        item.calculatedAmount = du.facture_provisoire;    // relevé du mois (facturé à la clôture)
+        item.arriere = du.arrieres;                       // factures échues non réglées
+        item.avance = du.avance;
+        item.totalDu = du.total_du;
+        item.estSolde = du.total_du <= 0 && (du.facture_provisoire > 0 || du.account.total_paye > 0 || du.account.total_facture > 0);
+        // Arriérés réglés en même temps que ce relevé (versements rattachés au relevé courant,
+        // part affectée aux factures antérieures) — affichés dans le total payé de la carte.
+        item.arriereRegle = (du.account.paiements || []).reduce((t, p) =>
+            t + (p.statut === 'valide' && p.releve_affecte && Number(p.releve_affecte.ancien_index) === Number(item.last_index) ? (p.affecte_factures || 0) : 0), 0);
+    } else if (ledgerMode) {
+        const f = S.factures[Compta.factureId(monthSel, item.key)];
+        const acc = Compta.computeAccount(S, item.key);
+        const anterieurs = acc.factures.filter(x => x.cycle < monthSel && !x.annulee).reduce((t, x) => t + x.reste_a_payer, 0);
+        if (f) {
+            const st = Compta.factureState(S, f);
+            item.calculatedAmount = st.montant_net;
+            item.factureStatut = st.statut;
+            item.totalDu = st.reste_a_payer + anterieurs;
+            item.estSolde = st.statut === 'payee';
+            // Arriérés réglés par les mêmes versements que cette facture.
+            const fid = Compta.factureId(monthSel, item.key);
+            const cycleOf = {}; acc.factures.forEach(x => { cycleOf[x.facture_id] = x.cycle; });
+            item.arriereRegle = (affectationsByFacture(S)[fid] || []).reduce((t, m) =>
+                t + Object.keys(m).reduce((u, k) => u + (k !== fid && m[k] && m[k].statut !== 'annulee' && cycleOf[k] && cycleOf[k] < monthSel ? (Number(m[k].montant) || 0) : 0), 0), 0);
+        } else {
+            item.calculatedAmount = 0;
+            item.factureStatut = null;
+            item.totalDu = anterieurs;
+            item.estSolde = false; // aucune facture pour ce mois
+        }
+        item.arriere = anterieurs;
+    } else {
+        const stmt = window.Billing.computeStatement(item, indexedBackups, { beforeCycle, fbKey: item.key, currentKeys });
+        item.calculatedAmount = stmt.facture_courante;
+        item.arriere = stmt.arriere;
+        item.totalDu = stmt.total;
+        item.estSolde = window.Billing.isPaid(item);
+    }
+    // Un compte soldé ou une avance ne constitue pas une facture payée
+    // tant qu'aucun relevé valide n'existe pour la période affichée.
+    item.estSolde = item.estSolde && parseFloat(item.new_index || 0) > 0 && !cur.anomalie;
+    item.hasAnomalie = (parseFloat(item.new_index || 0) > 0 && cur.anomalie) || window.Billing.isUnusualConsumption(item);
+    item.hasValidPayment = compteursAvecPaiement.has(item.key);
+    if (sig !== null) cardFigures.set(item.key, { sig, S, monthSel, ledgerMode, backups: indexedBackups, backupsLoaded,
+        fields: Object.fromEntries(CARD_FIGURES.map(k => [k, item[k]])) });
+}
+
 window.applyFilter = function() {
     if (!displayReady()) { renderPendingStatistics(); return; }
     const copy = phoneCopy();
@@ -974,69 +1074,10 @@ window.applyFilter = function() {
     // calculé depuis l'état comptable réel — indépendant de ledgerMode, qui ne régit que les montants
     // AFFICHÉS sur la carte d'une archive antérieure à la clôture de migration.
     const compteursAvecPaiement = paidCounters(S, migrated);
+    const figureCtx = { S, monthSel, ledgerMode, indexedBackups, beforeCycle, currentKeys, compteursAvecPaiement };
 
     // Montants de chaque carte : TOUJOURS via billing.js / compta.js (aucun calcul métier ici).
-    filteredBase.forEach(item => {
-        // v113 (Suivi : écran figé 0,3 à 1,2 s) : montants de la carte réutilisés tant que la comptabilité,
-        // le relevé et la période n'ont pas changé — recherche, filtres et tri ne refont plus tous les calculs.
-        const source = storeReleves[item.key];
-        const memo = source && cardFigures.get(source);
-        if (memo && memo.S === S && memo.monthSel === monthSel && memo.ledgerMode === ledgerMode && memo.backups === indexedBackups && memo.backupsLoaded === backupsLoaded) {
-            Object.assign(item, memo.fields);
-            return;
-        }
-        const cur = window.Billing.computeCurrent(item);
-        item.conso = cur.conso;                               // 0 si anomalie de relevé
-        item.avance = 0;
-        item.arriereRegle = 0;
-        if (ledgerMode && monthSel === 'actuel') {
-            const du = Compta.amountDueNow(S, item.key, item);
-            item.calculatedAmount = du.facture_provisoire;    // relevé du mois (facturé à la clôture)
-            item.arriere = du.arrieres;                       // factures échues non réglées
-            item.avance = du.avance;
-            item.totalDu = du.total_du;
-            item.estSolde = du.total_du <= 0 && (du.facture_provisoire > 0 || du.account.total_paye > 0 || du.account.total_facture > 0);
-            // Arriérés réglés en même temps que ce relevé (versements rattachés au relevé courant,
-            // part affectée aux factures antérieures) — affichés dans le total payé de la carte.
-            item.arriereRegle = (du.account.paiements || []).reduce((t, p) =>
-                t + (p.statut === 'valide' && p.releve_affecte && Number(p.releve_affecte.ancien_index) === Number(item.last_index) ? (p.affecte_factures || 0) : 0), 0);
-        } else if (ledgerMode) {
-            const f = S.factures[Compta.factureId(monthSel, item.key)];
-            const acc = Compta.computeAccount(S, item.key);
-            const anterieurs = acc.factures.filter(x => x.cycle < monthSel && !x.annulee).reduce((t, x) => t + x.reste_a_payer, 0);
-            if (f) {
-                const st = Compta.factureState(S, f);
-                item.calculatedAmount = st.montant_net;
-                item.factureStatut = st.statut;
-                item.totalDu = st.reste_a_payer + anterieurs;
-                item.estSolde = st.statut === 'payee';
-                // Arriérés réglés par les mêmes versements que cette facture.
-                const fid = Compta.factureId(monthSel, item.key);
-                const cycleOf = {}; acc.factures.forEach(x => { cycleOf[x.facture_id] = x.cycle; });
-                item.arriereRegle = (affectationsByFacture(S)[fid] || []).reduce((t, m) =>
-                    t + Object.keys(m).reduce((u, k) => u + (k !== fid && m[k] && m[k].statut !== 'annulee' && cycleOf[k] && cycleOf[k] < monthSel ? (Number(m[k].montant) || 0) : 0), 0), 0);
-            } else {
-                item.calculatedAmount = 0;
-                item.factureStatut = null;
-                item.totalDu = anterieurs;
-                item.estSolde = false; // aucune facture pour ce mois
-            }
-            item.arriere = anterieurs;
-        } else {
-            const stmt = window.Billing.computeStatement(item, indexedBackups, { beforeCycle, fbKey: item.key, currentKeys });
-            item.calculatedAmount = stmt.facture_courante;
-            item.arriere = stmt.arriere;
-            item.totalDu = stmt.total;
-            item.estSolde = window.Billing.isPaid(item);
-        }
-        // Un compte soldé ou une avance ne constitue pas une facture payée
-        // tant qu'aucun relevé valide n'existe pour la période affichée.
-        item.estSolde = item.estSolde && parseFloat(item.new_index || 0) > 0 && !cur.anomalie;
-        item.hasAnomalie = (parseFloat(item.new_index || 0) > 0 && cur.anomalie) || window.Billing.isUnusualConsumption(item);
-        item.hasValidPayment = compteursAvecPaiement.has(item.key);
-        if (source) cardFigures.set(source, { S, monthSel, ledgerMode, backups: indexedBackups, backupsLoaded,
-            fields: Object.fromEntries(CARD_FIGURES.map(k => [k, item[k]])) });
-    });
+    filteredBase.forEach(item => cardFiguresFor(item, figureCtx));
 
     currentFilteredData = filteredBase.filter(item => {
         if (isNaN(item.totalDu)) return false;

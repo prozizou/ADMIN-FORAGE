@@ -151,7 +151,7 @@
             if (why) { fallBackToFull(why); return readAll(); }
             return r;
         }).then(function (r) {
-            state = C.readOnlyState(r.S);
+            state = C.readOnlyState(r.S); stateFrom = null;
             migration = r.migration;
             return state;
         });
@@ -168,8 +168,14 @@
         var st = ready ? (failed.length ? 'degraded' : 'ready') : (failed.length ? 'error' : 'loading');
         return { status: st, failed: failed };
     }
-    function fire() {
-        state = C.readOnlyState(live.S);
+    // v115 : l'état affiché n'est reconstruit que si une partie de la comptabilité a changé (une réception du
+    // statut de migration, par exemple, ne recalcule plus tous les montants de la liste).
+    var STATE_NODES = ['factures', 'paiements', 'affectations', 'ajustements', 'soldes'];
+    var stateFrom = null;
+    function fire(keepState) {
+        var same = !!state && !!stateFrom && STATE_NODES.every(function (n) { return stateFrom[n] === live.S[n]; });
+        if (!state || !(keepState || same)) state = C.readOnlyState(live.S);
+        stateFrom = {}; STATE_NODES.forEach(function (n) { stateFrom[n] = live.S[n]; });
         // ready reste vrai une fois le grand livre reçu en entier : une panne ultérieure d'un nœud donne « degraded »
         // (les données affichées restent valables ; toute écriture relit l'état frais).
         if (NODES.every(function (n) { return live.got[n]; })) {
@@ -318,24 +324,29 @@
     function scheduleSizeReport() {
         if (live.sized || !root.AsuforMonitor) return;
         live.sized = true;
-        setTimeout(function () {
+        // v115 : une partie mesurée par tâche (avant : ~1 Mo converti en texte d'un seul coup, écran figé).
+        var fmtKo = function (b) { return Math.max(1, Math.round(b / 1024)).toLocaleString('fr-FR') + ' Ko'; };
+        var fmtS = function (ms) { return (ms / 1000).toFixed(1).replace('.', ',') + ' s'; };
+        var total = 0, parts = [], i = 0;
+        function step() {
             try {
-                var fmtKo = function (b) { return Math.max(1, Math.round(b / 1024)).toLocaleString('fr-FR') + ' Ko'; };
-                var fmtS = function (ms) { return (ms / 1000).toFixed(1).replace('.', ',') + ' s'; };
-                var total = 0, parts = [];
-                NODES.forEach(function (n) {
+                if (i < NODES.length) {
+                    var n = NODES[i++];
                     var v = n === 'migration' ? migration : (live.S && live.S[n]);
                     var b = 0, c = 0;
                     try { b = v ? JSON.stringify(v).length : 0; c = v && typeof v === 'object' ? Object.keys(v).length : 0; } catch (_) {}
                     total += b;
                     var at = live.firstAt[n] ? live.firstAt[n] - live.start : null;
                     parts.push(n + ' ' + fmtKo(b) + ' (' + c.toLocaleString('fr-FR') + ' él.' + (at != null ? ', ' + fmtS(at) : '') + ')');
-                });
+                    setTimeout(step, 50);
+                    return;
+                }
                 var last = Math.max.apply(null, NODES.map(function (n) { return live.firstAt[n] || live.start; })) - live.start;
                 root.AsuforMonitor.log('Taille comptabilité : ' + fmtKo(total) + ' — ' + parts.join(' · '),
                     { path: 'compta' + (scoped() ? ' (client seulement)' : customerFactures ? ' (factures du client seulement)' : delta ? ' (copie locale)' : ''), dur: last });
             } catch (_) { /* jamais bloquant */ }
-        }, 2000);
+        }
+        setTimeout(step, 2000);
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -348,15 +359,44 @@
     // enregistré) ; au moindre écart, ou si trop de clients ont changé (clôture), relecture complète.
     var DELTA_NODES = { factures: 1, paiements: 1, affectations: 1, ajustements: 1 };
     var DELTA_MAX_CLIENTS = 40;
-    var CACHE_FORMAT = 1;
+    var CACHE_FORMAT = 2;
+    // v115 : copie enregistrée par partie (une clé par nœud + une fiche « meta » avec soldes et date). Lecture en
+    // plusieurs tâches courtes ; à l'enregistrement, seules les parties modifiées sont réécrites (le plus souvent :
+    // la fiche meta seule, ~80 Ko au lieu de ~1,1 Mo). Chaque partie porte la date de son écriture, contrôlée
+    // à la lecture : une copie incohérente est ignorée (lecture complète, comme sans copie).
+    var CACHE_PARTS = ['factures', 'paiements', 'affectations', 'ajustements'];
+    function partKey(n) { return cacheKey() + '#' + n; }
     function useLocalCache() { return !!localCache && !customer && !customerFactures; }
     function cacheKey() { return 'compta:' + paths.factures.replace(/\/factures$/, ''); }
     function monitorLog(msg, path, dur) { try { if (root.AsuforMonitor) root.AsuforMonitor.log(msg, { path: path || 'compta (copie locale)', dur: dur }); } catch (_) {} }
 
+    function readCopy() {
+        var st = localCache.store, keys = [cacheKey()].concat(CACHE_PARTS.map(partKey));
+        if (st.loadMany) return st.loadMany(keys);
+        return Promise.all(keys.map(function (k) { return st.load(k); }));
+    }
     function loadLocal() {
-        return Promise.resolve().then(function () { return localCache.store.load(cacheKey()); }).then(function (c) {
-            if (!c || c.v !== CACHE_FORMAT || !c.S || !c.savedAt || !live.on) return;
-            live.S = { factures: c.S.factures || {}, paiements: c.S.paiements || {}, affectations: c.S.affectations || {}, ajustements: c.S.ajustements || {}, soldes: c.S.soldes || {} };
+        return Promise.resolve().then(readCopy).then(function (got) {
+            var c = got && got[0];
+            if (!c || !c.savedAt || !live.on) return;
+            live.saved = {}; live.savedGen = {};
+            if (c.v === CACHE_FORMAT) {
+                var parts = {};
+                for (var i = 0; i < CACHE_PARTS.length; i++) {
+                    var n = CACHE_PARTS[i], part = got[i + 1];
+                    if (!part || !c.parts || part.gen !== c.parts[n] || typeof part.json !== 'string') return;
+                    var data = null;
+                    try { data = JSON.parse(part.json); } catch (_) { return; }
+                    if (!data || typeof data !== 'object') return;
+                    parts[n] = data;
+                }
+                var soldes = {};
+                try { soldes = typeof c.soldes === 'string' ? JSON.parse(c.soldes) : (c.soldes || {}); } catch (_) { return; }
+                live.S = { factures: parts.factures, paiements: parts.paiements, affectations: parts.affectations, ajustements: parts.ajustements, soldes: soldes };
+                CACHE_PARTS.forEach(function (n) { live.saved[n] = parts[n]; live.savedGen[n] = c.parts[n]; });
+            } else if (c.v === 1 && c.S) {                // copie enregistrée avant la v115 : reprise, réécrite par partie
+                live.S = { factures: c.S.factures || {}, paiements: c.S.paiements || {}, affectations: c.S.affectations || {}, ajustements: c.S.ajustements || {}, soldes: c.S.soldes || {} };
+            } else return;
             migration = c.migration || null;
             // Marge de 24 h sur « modifié depuis » : horloges des téléphones pas toujours à l'heure.
             delta = { savedAt: c.savedAt, synced: false, since: new Date(Date.parse(c.savedAt) - 864e5).toISOString(), pending: null, busy: false, waiters: [], t0: Date.now(), reported: false, recentFailed: false };
@@ -373,10 +413,26 @@
         clearTimeout(live.saveT);
         live.saveT = setTimeout(function () {
             if (!ready || !live.S) return;
-            var S = live.S;
-            localCache.store.save(cacheKey(), {
-                v: CACHE_FORMAT, savedAt: new Date().toISOString(), migration: migration,
-                S: { factures: S.factures, paiements: S.paiements, affectations: S.affectations, ajustements: S.ajustements, soldes: S.soldes }
+            var S = live.S, st = localCache.store, gen = new Date().toISOString();
+            var saved = live.saved || {}, savedGen = live.savedGen || {};
+            if (!st.saveMany) {                            // magasin sans écriture groupée : ancien format, d'un bloc
+                st.save(cacheKey(), { v: 1, savedAt: gen, migration: migration,
+                    S: { factures: S.factures, paiements: S.paiements, affectations: S.affectations, ajustements: S.ajustements, soldes: S.soldes } });
+                return;
+            }
+            var meta = { v: CACHE_FORMAT, savedAt: gen, migration: migration, soldes: JSON.stringify(S.soldes), parts: {} }, entries = {}, wrote = {};
+            CACHE_PARTS.forEach(function (n) {
+                if (saved[n] === S[n] && savedGen[n]) { meta.parts[n] = savedGen[n]; return; }
+                // Texte JSON : relu bien plus vite qu'un millier d'objets recopiés un à un par le navigateur.
+                entries[partKey(n)] = { gen: gen, json: JSON.stringify(S[n]) };
+                meta.parts[n] = gen; wrote[n] = S[n];
+            });
+            entries[cacheKey()] = meta;
+            st.saveMany(entries).then(function (ok) {
+                if (!ok) return;
+                live.saved = Object.assign({}, live.saved, wrote);
+                live.savedGen = Object.assign({}, live.savedGen);
+                Object.keys(wrote).forEach(function (n) { live.savedGen[n] = gen; });
             });
         }, (root.__ASUFOR_SYNC && root.__ASUFOR_SYNC.cacheSave != null) ? root.__ASUFOR_SYNC.cacheSave : 3000);
     }
@@ -435,7 +491,8 @@
             live.S.soldes = next;
             delta.synced = true;
             live.got.soldes = true; live.failed.soldes = false; live.attempts.soldes = 0;
-            fire(); scheduleSave();
+            // v115 : aucun client modifié → mêmes montants : l'état affiché est gardé (pas de recalcul de toute la liste).
+            fire(!changed.length && state && state.soldes !== undefined); scheduleSave();
             if (!delta.reported) {
                 delta.reported = true;
                 var ms = Date.now() - delta.t0;
@@ -467,7 +524,7 @@
             delta.pending = snap.val() || {};
             pumpDelta();
             return whenDeltaIdle();
-        }).then(function () { state = C.readOnlyState(live.S); return state; });
+        }).then(function () { state = C.readOnlyState(live.S); stateFrom = null; return state; });
     }
     /** Factures modifiées sans changement de solde (résolution d'un problème) : écoute des récentes. */
     function attachRecent() {
@@ -476,7 +533,14 @@
             delta.recentFailed = false;
             var v = snap.val();
             if (!v || !Object.keys(v).length) return;
-            live.S.factures = Object.assign({}, live.S.factures, v);
+            // v115 : ces factures récentes sont presque toujours déjà dans la copie à l'identique : on ne recalcule
+            // (toute la liste) que si l'une d'elles a vraiment changé.
+            var cur = live.S.factures || {};
+            var diff = Object.keys(v).filter(function (fid) { return JSON.stringify(cur[fid]) !== JSON.stringify(v[fid]); });
+            if (!diff.length) return;
+            var next = Object.assign({}, cur);
+            diff.forEach(function (fid) { next[fid] = v[fid]; });
+            live.S.factures = next;
             fire(); scheduleSave();
         }, function (err) { delta.recentFailed = true; console.error('[Compta] factures récentes :', err && err.code); });
         var y = Sync();

@@ -43,7 +43,7 @@ const printReady = page => page.waitForFunction(() => document.querySelector('.f
         await printReady(page);
         const first = await page.evaluate(() => window.__DB.onValuePaths.slice());
         assert.ok(LEDGER.every(p => first.includes(p)), 'première ouverture : grand livre complet');
-        await page.waitForFunction(k => window.AsuforComptaCache.load(k).then(c => { window.__c = c; }) && window.__c && window.__c.S, KEY, { polling: 100, timeout: 5000 });
+        await page.waitForFunction(k => window.AsuforComptaCache.load(k).then(c => { window.__c = c; }) && window.__c && window.__c.savedAt && window.__c.v === 2, KEY, { polling: 100, timeout: 5000 });
         console.log('✓ Impression, 1re ouverture : comptabilité complète, copie enregistrée sur le téléphone');
 
         // Un versement pour c2 sur un autre téléphone, puis réouverture avec des soldes lents.
