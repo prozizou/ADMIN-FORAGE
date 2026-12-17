@@ -42,7 +42,7 @@ async function reopen(page, base, tree) {
         await page.waitForFunction(() => document.getElementById('stats-summary')?.getAttribute('aria-busy') === 'false');
         let first = await net(page);
         assert.ok(LEDGER.every(p => first.listens.includes(p)), 'première ouverture : grand livre complet');
-        await page.waitForFunction(k => window.AsuforComptaCache.load(k).then(c => { window.__c = c; }) && window.__c && window.__c.S, KEY, { polling: 100, timeout: 5000 });
+        await page.waitForFunction(k => window.AsuforComptaCache.load(k).then(c => { window.__c = c; }) && window.__c && window.__c.savedAt && window.__c.v === 2, KEY, { polling: 100, timeout: 5000 });
         const c1 = await amount(page, 'c1'), c2 = await amount(page, 'c2');
         console.log('✓ première ouverture : comptabilité complète, copie enregistrée sur le téléphone');
 
