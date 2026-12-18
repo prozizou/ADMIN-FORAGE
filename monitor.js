@@ -342,21 +342,43 @@
             };
         }
 
+        // v116 (Suivi : « Interface gelée 4,5 s » pendant les deux confirmations de la réinitialisation) : le temps
+        // passé dans une fenêtre alert/confirm/prompt est l'attente de l'utilisateur, pas un blocage. Le navigateur
+        // le compte dans la tâche en cours : il est retiré de la durée mesurée.
+        var dialogs = [];
+        var pnow = function () { return root.performance && root.performance.now ? root.performance.now() : now(); };
+        ['alert', 'confirm', 'prompt'].forEach(function (name) {
+            var orig = root[name];
+            if (typeof orig !== 'function' || orig.__asuforDialog) return;
+            var wrapped = function () {
+                var start = pnow();
+                try { return orig.apply(this, arguments); }
+                finally { dialogs.push([start, pnow()]); if (dialogs.length > 20) dialogs.shift(); }
+            };
+            wrapped.__asuforDialog = true;
+            try { root[name] = wrapped; } catch (_) {}
+        });
+        var dialogTime = function (start, end) {
+            var t = 0;
+            dialogs.forEach(function (d) { var a = Math.max(start, d[0]), b = Math.min(end, d[1]); if (b > a) t += b - a; });
+            return t;
+        };
+
         // Blocages de l'interface : tâches longues (Chrome/Android), sinon dérive d'un minuteur.
         var longTasks = false;
         try {
             if (root.PerformanceObserver && (root.PerformanceObserver.supportedEntryTypes || []).indexOf('longtask') >= 0) {
                 new root.PerformanceObserver(function (list) {
-                    list.getEntries().forEach(function (e) { lag(e.duration); });
+                    list.getEntries().forEach(function (e) { lag(e.duration - dialogTime(e.startTime, e.startTime + e.duration)); });
                 }).observe({ type: 'longtask', buffered: true });
                 longTasks = true;
             }
         } catch (_) {}
         if (!longTasks) {
-            var last = now();
+            var last = now(), lastP = pnow();
             setInterval(function () {
-                var t = now(), drift = t - last - 1000;
-                last = t;
+                var t = now(), p = pnow(), drift = t - last - 1000 - dialogTime(lastP, p);
+                last = t; lastP = p;
                 if (root.document && root.document.visibilityState === 'visible' && drift >= Math.max(CFG.lagMs, 700)) lag(drift);
             }, 1000);
         }

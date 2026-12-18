@@ -208,7 +208,9 @@
     const dayKey = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
     const lastDays = (n) => Array.from({ length: n }, (_, i) => dayKey(new Date(Date.now() - i * 86400000)));
     const fmtMs = (ms) => ms == null ? '—' : ms >= 60000 ? Math.round(ms / 60000) + ' min' : ms >= 1000 ? (ms / 1000).toFixed(1).replace('.', ',') + ' s' : Math.round(ms) + ' ms';
-    const fmtDate = (ts) => new Date(ts).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    // v116 : un seul formateur de dates (avant : un nouveau par date affichée, 1,4 s de calcul sur 3 000 événements).
+    const DATE_FMT = new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const fmtDate = (ts) => DATE_FMT.format(new Date(ts));
     function ago(ts) {
         const s = Math.max(0, (Date.now() - ts) / 1000);
         if (s < 60) return 'à l\'instant';
@@ -268,12 +270,20 @@
             .map(k => '<option value="' + esc(k) + '"' + (k === cur ? ' selected' : '') + '>' + esc(villageName(k)) + '</option>').join('');
     }
 
+    // v116 : résultat gardé tant que les événements et les filtres n'ont pas changé (avant : refait par
+    // chaque tableau — indicateurs, problèmes, pages, lectures, villages, export).
+    let filterMemo = { events: null, lists: new Map() };
     function filtered(opts = {}) {
         const a = el('f-app').value, v = el('f-village').value, q = el('f-search').value.trim().toLowerCase();
-        return state.events.filter(e =>
+        const key = [a, v, q, [...state.types].sort().join(','), Object.keys(state.villages).length, !!opts.allTypes].join('|');
+        if (filterMemo.events !== state.events) filterMemo = { events: state.events, lists: new Map() };
+        if (filterMemo.lists.has(key)) return filterMemo.lists.get(key);
+        const list = state.events.filter(e =>
             (!a || e.app === a) && (!v || e.forageKey === v) &&
             (opts.allTypes || state.types.has(e.type)) &&
             (!q || [e.msg, e.page, e.user, e.path, villageName(e.forageKey)].join(' ').toLowerCase().includes(q)));
+        filterMemo.lists.set(key, list);
+        return list;
     }
 
     // ── Rendu ─────────────────────────────────────────────────────────────────────────────────
@@ -375,8 +385,18 @@
         el('kpis').innerHTML = cards.map(([l, v, s, c]) => '<div class="kpi" style="border-left:4px solid ' + c + '"><div class="v">' + esc(v) + '</div><div class="l">' + esc(l) + '</div><div class="s">' + esc(s) + '</div></div>').join('');
     }
 
+    // v116 : détail d'un problème (tableau des occurrences) construit à la première ouverture seulement.
+    let shownIssues = [];
+    function issueDetails(g) {
+        return (g.stack ? '<pre>' + esc(g.stack) + '</pre>' : '') +
+                    '<div class="meta">Première fois : ' + esc(fmtDate(g.first)) + ' · dernière : ' + esc(fmtDate(g.last)) + '</div>' +
+                    '<div class="scroll"><table><tr><th>Quand</th><th>Village</th><th>Utilisateur</th><th>Page</th><th>Durée</th><th>×</th><th>Appareil</th></tr>' +
+                    g.items.slice(0, 30).map(e => '<tr><td>' + esc(fmtDate(e.ts)) + '</td><td>' + esc(villageName(e.forageKey)) + '</td><td>' + esc(e.user || (e.role || '—')) + '</td><td>' + esc(e.page || '') + (e.path ? '<br><small>' + esc(e.path) + '</small>' : '') + '</td><td class="n">' + esc(fmtMs(e.dur)) + '</td><td class="n">' + (e.count || 1) + '</td><td><small>' + esc(shortUa(e.ua)) + (e.net ? ' · ' + esc(e.net) : '') + (e.online === false ? ' · hors ligne' : '') + '</small></td></tr>').join('') +
+                    '</table></div>';
+    }
     function renderIssues() {
         const list = computeIssues();
+        shownIssues = list.slice(0, 200);
         if (!list.length) { el('issues').innerHTML = '<div class="empty">Aucun problème sur cette période 🎉</div>'; return; }
         el('issues').innerHTML = list.slice(0, 200).map((g, i) =>
             '<div class="issue" data-i="' + i + '">' +
@@ -386,13 +406,7 @@
                     ' · ' + g.villages.size + ' village(s) · ' + g.users.size + ' utilisateur(s)' +
                     (g.maxDur != null ? ' · pire : ' + esc(fmtMs(g.maxDur)) : '') +
                     (g.vers.size ? ' · version ' + esc([...g.vers].join(', ')) : '') + '</div>' +
-                '<div class="details">' +
-                    (g.stack ? '<pre>' + esc(g.stack) + '</pre>' : '') +
-                    '<div class="meta">Première fois : ' + esc(fmtDate(g.first)) + ' · dernière : ' + esc(fmtDate(g.last)) + '</div>' +
-                    '<div class="scroll"><table><tr><th>Quand</th><th>Village</th><th>Utilisateur</th><th>Page</th><th>Durée</th><th>×</th><th>Appareil</th></tr>' +
-                    g.items.slice(0, 30).map(e => '<tr><td>' + esc(fmtDate(e.ts)) + '</td><td>' + esc(villageName(e.forageKey)) + '</td><td>' + esc(e.user || (e.role || '—')) + '</td><td>' + esc(e.page || '') + (e.path ? '<br><small>' + esc(e.path) + '</small>' : '') + '</td><td class="n">' + esc(fmtMs(e.dur)) + '</td><td class="n">' + (e.count || 1) + '</td><td><small>' + esc(shortUa(e.ua)) + (e.net ? ' · ' + esc(e.net) : '') + (e.online === false ? ' · hors ligne' : '') + '</small></td></tr>').join('') +
-                    '</table></div>' +
-                '</div>' +
+                '<div class="details"></div>' +
             '</div>').join('');
     }
 
@@ -538,10 +552,14 @@
     });
     el('issues').addEventListener('click', (e) => {
         if (e.target.closest('.details')) return;
-        const it = e.target.closest('.issue'); if (it) it.classList.toggle('open');
+        const it = e.target.closest('.issue'); if (!it) return;
+        const box = it.querySelector('.details'), g = shownIssues[Number(it.dataset.i)];
+        if (box && !box.childElementCount && g) box.innerHTML = issueDetails(g);
+        it.classList.toggle('open');
     });
     ['f-app', 'f-village'].forEach(id => el(id).addEventListener('change', render));
-    el('f-search').addEventListener('input', render);
+    let searchTimer = 0;
+    el('f-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(render, 200); });
     el('f-period').addEventListener('change', load);
     el('btn-refresh').addEventListener('click', load);
     el('x-download').addEventListener('click', () => doExport('download'));

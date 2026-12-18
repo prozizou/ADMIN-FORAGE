@@ -110,6 +110,18 @@ const day = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1)
             assert.match(reads, /Asufor\/\{village\}\/backup/);
             await page.selectOption('#f-app', 'admin');
             assert.equal(await page.$$eval('#issues .issue', els => els.length), 1);
+            // v116 : détail d'un problème construit à l'ouverture ; recherche appliquée après une courte pause.
+            await page.selectOption('#f-app', '');
+            assert.equal(await page.$eval('#issues .issue .details', e => e.childElementCount), 0);
+            await page.click('#issues .issue .msg');
+            assert.equal(await page.$$eval('#issues .issue.open .details tr', rows => rows.length), 3, 'en-tête + 2 occurrences');
+            assert.match(await page.$eval('#issues .issue.open .details', e => e.innerText), /Agent Deux \(ag2\)/);
+            await page.fill('#f-search', 'backup');
+            await page.waitForFunction(() => document.querySelectorAll('#issues .issue').length === 1);
+            assert.match(await page.$eval('#issues', e => e.innerText), /Lecture Firebase lente/);
+            await page.fill('#f-search', '');
+            await page.waitForFunction(() => document.querySelectorAll('#issues .issue').length === 2);
+            await page.selectOption('#f-app', 'admin');
             // Export JSON : résumé + événements bruts, puis version anonymisée sans événements.
             await page.selectOption('#f-app', '');
             const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btn-json')]);
