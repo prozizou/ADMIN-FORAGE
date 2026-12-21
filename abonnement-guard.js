@@ -17,10 +17,9 @@
     var LAST_DAY = 12;
     var SDK = 'https://www.gstatic.com/firebasejs/10.7.1/';
     var WAVE_BASE = 'https://pay.wave.com/m/M_sn_6W-tuxFYYkZa/c/sn/?amount=';
+    // v117 : une seule formule (avant : serveur, motivation du développeur, ou les deux).
     var PLANS = [
-        { label: 'Serveur (Google)', amount: 31310 },
-        { label: 'Motivation du développeur', amount: 30300 },
-        { label: 'Les deux', amount: 61610 }
+        { label: 'Mensuel développement', amount: 61610 }
     ];
 
     function pad(n) { return (n < 10 ? '0' : '') + n; }
@@ -70,7 +69,7 @@
         overlay.innerHTML =
             '<div class="abo-box">' +
             '<h2>🔒 Accès suspendu</h2>' +
-            '<p>L\'abonnement mensuel (serveur et motivation du développeur) n\'est pas réglé. ' +
+            '<p>L\'abonnement « Mensuel développement » n\'est pas réglé. ' +
             'L\'application est bloquée jusqu\'à validation du paiement.</p>' +
             PLANS.map(function (p) {
                 return '<a class="abo-pay" href="' + WAVE_BASE + p.amount + '" target="_blank" rel="noopener noreferrer">' +

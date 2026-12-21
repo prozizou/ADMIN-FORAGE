@@ -1,4 +1,4 @@
-/* abonnement.js — Rappel de réabonnement mensuel (serveurs Google + motivation du développeur).
+/* abonnement.js — Rappel de réabonnement mensuel (« Mensuel développement », 61 610 FCFA par Wave).
  *
  * La carte n'apparaît que du 1er au 12 de chaque mois, tant que le mois n'est pas
  * marqué payé dans Firebase :
@@ -16,10 +16,9 @@
     'use strict';
 
     var WAVE_BASE = 'https://pay.wave.com/m/M_sn_6W-tuxFYYkZa/c/sn/?amount=';
+    // v117 : une seule formule (avant : serveur, motivation du développeur, ou les deux).
     var PLANS = [
-        { label: 'Serveur (Google)', amount: 31310 },
-        { label: 'Motivation du développeur', amount: 30300 },
-        { label: 'Les deux', amount: 61610 }
+        { label: 'Mensuel développement', amount: 61610 }
     ];
     var LAST_DAY = 12;
 
