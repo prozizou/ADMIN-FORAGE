@@ -593,6 +593,8 @@ body { background: var(--bg); }
     box-shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 8%);
     transition: box-shadow .2s var(--m3-ease);
 }
+/* v117 : contour de la carte dans la couleur de son statut (jaune impayé, vert payé, rouge en retard…). */
+#releves-list .item.has-tone { border: 2px solid var(--tone) !important; }
 @media (hover: hover) { #releves-list .item:hover { box-shadow: 0 1px 3px rgb(16 24 40 / 10%), 0 4px 8px 2px rgb(16 24 40 / 6%); } }
 #releves-list .citem-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px 12px; }
 #releves-list .citem-actions { grid-column: 1 / -1; padding: 8px 12px 10px !important; margin: 0 !important; border-top: 1px solid var(--m3-outline-variant); }

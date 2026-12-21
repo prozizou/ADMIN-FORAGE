@@ -1517,7 +1517,9 @@ function renderList(opts) {
         const previous = previousCards.get(key);
         if (previous && previous.__asuforSource === source) { placeCard(previous); return; }
         const candidate = document.createElement('div');
-        candidate.className = draft.className;
+        // v117 : contour de la carte dans la couleur de son statut (celle du volet de gauche), pour guider l'œil.
+        const tone = /class="citem-pane tone-([a-z]+)"/.exec(draft.innerHTML);
+        candidate.className = draft.className + (tone ? ' has-tone tone-' + tone[1] : '');
         candidate.innerHTML = draft.innerHTML;
         candidate.dataset.counterId = key;
         compactActions(candidate, key);

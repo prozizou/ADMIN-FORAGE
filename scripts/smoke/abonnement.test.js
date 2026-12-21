@@ -41,7 +41,9 @@ const blocked = page => page.evaluate(() => !!document.getElementById('abo-block
             await atDay(page, 13);
             await page.goto(base + '/home/accueil.html');
             await page.waitForSelector('#abo-block');
-            assert.equal(await page.locator('#abo-block a.abo-pay').count(), 3);
+            assert.equal(await page.locator('#abo-block a.abo-pay').count(), 1);
+            assert.match(await page.locator('#abo-block a.abo-pay').innerText(), /Mensuel développement[\s\S]*61 610 FCFA/);
+            assert.match(await page.locator('#abo-block a.abo-pay').getAttribute('href'), /amount=61610$/);
             await page.evaluate(fa => { window.__DB.tree.Asufor[fa].abonnement['2026-11'] = true; window.__DB.listeners.slice().forEach(f => f()); }, FA);
             await page.waitForFunction(() => !document.getElementById('abo-block'));
             assert.ok(!errors.some(e => e.startsWith('pageerror:')), errors.join('\n'));
