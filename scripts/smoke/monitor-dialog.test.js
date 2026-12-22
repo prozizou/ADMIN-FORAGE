@@ -30,6 +30,25 @@ const { server, newPage, migratedSeed, chromium } = require('./smoke.test.js');
         assert.equal(b.length, 1, JSON.stringify(b));
         assert.equal(b[0][0], 'lag'); assert.ok(b[0][1] >= 650, String(b[0][1]));
         console.log('✓ vrai blocage de 0,7 s toujours compté');
+
+        // v118 : l'action qui précède un blocage est envoyée avec lui (jamais le contenu d'une saisie).
+        await page.evaluate(() => {
+            window.__monWrites.length = 0;
+            const b = document.createElement('button'); b.id = 'slow-btn'; b.dataset.action = 'collect'; b.textContent = 'Encaisser';
+            b.onclick = () => { const t = performance.now(); while (performance.now() - t < 600) {} };
+            const i = document.createElement('input'); i.id = 'q'; i.placeholder = 'Rechercher'; i.oninput = () => { const t = performance.now(); while (performance.now() - t < 500) {} };
+            document.body.append(b, i);
+        });
+        await page.click('#slow-btn');
+        await page.waitForTimeout(1500);
+        let w = await page.evaluate(() => window.__monWrites.filter(x => x.data.type === 'lag').map(x => x.data.path));
+        assert.deepEqual(w, ['Après : appui « Encaisser » [collect] (juste avant)'], JSON.stringify(w));
+        await page.evaluate(() => { window.__monWrites.length = 0; });
+        await page.fill('#q', 'Moussa secret');
+        await page.waitForTimeout(1500);
+        w = await page.evaluate(() => window.__monWrites.filter(x => x.data.type === 'lag').map(x => x.data.path));
+        assert.deepEqual(w, ['Après : saisie « Rechercher » (juste avant)'], JSON.stringify(w));
+        console.log('✓ blocage accompagné de l’action qui l’a précédé (bouton, champ — sans son contenu)');
         assert.deepEqual(errors.filter(e => e.startsWith('pageerror')), []);
         await ctx.close();
     } finally {

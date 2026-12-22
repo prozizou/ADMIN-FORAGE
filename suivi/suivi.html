@@ -387,8 +387,16 @@
 
     // v116 : détail d'un problème (tableau des occurrences) construit à la première ouverture seulement.
     let shownIssues = [];
+    // v118 : actions qui ont précédé les blocages (champ « path » des événements lag/freeze), les plus fréquentes d'abord.
+    function actionsOf(g) {
+        const m = new Map();
+        g.items.forEach(e => { if (!e.path) return; const r = m.get(e.path) || [e.path, 0, 0]; r[1] += e.count || 1; r[2] = Math.max(r[2], e.dur || 0); m.set(e.path, r); });
+        return [...m.values()].sort((a, b) => b[1] - a[1] || b[2] - a[2]).slice(0, 15);
+    }
     function issueDetails(g) {
+        const acts = (g.type === 'lag' || g.type === 'freeze') ? actionsOf(g) : [];
         return (g.stack ? '<pre>' + esc(g.stack) + '</pre>' : '') +
+                    (acts.length ? '<div class="meta"><b>Actions avant le blocage :</b><br>' + acts.map(([a, n, d]) => esc(a.replace(/^Après : /, '')) + ' — ' + n + '×, pire ' + esc(fmtMs(d))).join('<br>') + '</div>' : '') +
                     '<div class="meta">Première fois : ' + esc(fmtDate(g.first)) + ' · dernière : ' + esc(fmtDate(g.last)) + '</div>' +
                     '<div class="scroll"><table><tr><th>Quand</th><th>Village</th><th>Utilisateur</th><th>Page</th><th>Durée</th><th>×</th><th>Appareil</th></tr>' +
                     g.items.slice(0, 30).map(e => '<tr><td>' + esc(fmtDate(e.ts)) + '</td><td>' + esc(villageName(e.forageKey)) + '</td><td>' + esc(e.user || (e.role || '—')) + '</td><td>' + esc(e.page || '') + (e.path ? '<br><small>' + esc(e.path) + '</small>' : '') + '</td><td class="n">' + esc(fmtMs(e.dur)) + '</td><td class="n">' + (e.count || 1) + '</td><td><small>' + esc(shortUa(e.ua)) + (e.net ? ' · ' + esc(e.net) : '') + (e.online === false ? ' · hors ligne' : '') + '</small></td></tr>').join('') +
@@ -462,7 +470,8 @@
         const event = (e) => {
             const o = { quand: iso(e.ts), app: e.app, type: e.type, message: e.msg, page: e.page || null, nombre: e.count || 1 };
             if (e.dur != null) o.duree_ms = e.dur;
-            if (e.path) o.chemin = e.path;
+            // v118 : pour un blocage, « path » porte l'action qui l'a précédé.
+            if (e.path) { if (e.type === 'lag' || e.type === 'freeze') o.action = e.path; else o.chemin = e.path; }
             if (e.forageKey) o.village = villageName(e.forageKey);
             if (e.role) o.role = e.role;
             if (e.user) o.utilisateur = who(e.user);
@@ -496,6 +505,7 @@
                 premiere_fois: iso(g.first), derniere_fois: iso(g.last),
                 pire_duree_ms: g.maxDur, pages: [...g.pages], villages: [...g.villages].map(villageName),
                 utilisateurs: g.users.size, versions: [...g.vers], trace: g.stack || null,
+                ...(g.type === 'lag' || g.type === 'freeze' ? { actions_avant: actionsOf(g).map(([a, n, d]) => ({ action: a, nombre: n, pire_duree_ms: d })) } : {}),
                 exemples: g.items.slice(0, 5).map(event)
             })),
             pages_lentes: computePages().map(r => ({

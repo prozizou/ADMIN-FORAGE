@@ -334,7 +334,10 @@
                     var n = NODES[i++];
                     var v = n === 'migration' ? migration : (live.S && live.S[n]);
                     var b = 0, c = 0;
-                    try { b = v ? JSON.stringify(v).length : 0; c = v && typeof v === 'object' ? Object.keys(v).length : 0; } catch (_) {}
+                    // v118 : poids repris du texte de la copie locale quand il correspond encore aux données
+                    // (avant : chaque partie, ~450 Ko, reconvertie en texte : deux blocages 5 s après l'ouverture).
+                    var known = live.bytes && live.bytes[n];
+                    try { b = known && known.of === v ? known.len : (v ? JSON.stringify(v).length : 0); c = v && typeof v === 'object' ? Object.keys(v).length : 0; } catch (_) {}
                     total += b;
                     var at = live.firstAt[n] ? live.firstAt[n] - live.start : null;
                     parts.push(n + ' ' + fmtKo(b) + ' (' + c.toLocaleString('fr-FR') + ' él.' + (at != null ? ', ' + fmtS(at) : '') + ')');
@@ -381,7 +384,7 @@
             if (!c || !c.savedAt || !live.on) return;
             live.saved = {}; live.savedGen = {};
             if (c.v === CACHE_FORMAT) {
-                var parts = {};
+                var parts = {}, bytes = {};
                 for (var i = 0; i < CACHE_PARTS.length; i++) {
                     var n = CACHE_PARTS[i], part = got[i + 1];
                     if (!part || !c.parts || part.gen !== c.parts[n] || typeof part.json !== 'string') return;
@@ -389,11 +392,15 @@
                     try { data = JSON.parse(part.json); } catch (_) { return; }
                     if (!data || typeof data !== 'object') return;
                     parts[n] = data;
+                    bytes[n] = part.json.length;
                 }
                 var soldes = {};
                 try { soldes = typeof c.soldes === 'string' ? JSON.parse(c.soldes) : (c.soldes || {}); } catch (_) { return; }
                 live.S = { factures: parts.factures, paiements: parts.paiements, affectations: parts.affectations, ajustements: parts.ajustements, soldes: soldes };
                 CACHE_PARTS.forEach(function (n) { live.saved[n] = parts[n]; live.savedGen[n] = c.parts[n]; });
+                live.bytes = { soldes: { of: soldes, len: typeof c.soldes === 'string' ? c.soldes.length : 0 } };
+                CACHE_PARTS.forEach(function (n) { live.bytes[n] = { of: parts[n], len: bytes[n] }; });
+                if (!live.bytes.soldes.len) delete live.bytes.soldes;
             } else if (c.v === 1 && c.S) {                // copie enregistrée avant la v115 : reprise, réécrite par partie
                 live.S = { factures: c.S.factures || {}, paiements: c.S.paiements || {}, affectations: c.S.affectations || {}, ajustements: c.S.ajustements || {}, soldes: c.S.soldes || {} };
             } else return;
@@ -421,10 +428,13 @@
                 return;
             }
             var meta = { v: CACHE_FORMAT, savedAt: gen, migration: migration, soldes: JSON.stringify(S.soldes), parts: {} }, entries = {}, wrote = {};
+            live.bytes = live.bytes || {}; live.bytes.soldes = { of: S.soldes, len: meta.soldes.length };
             CACHE_PARTS.forEach(function (n) {
                 if (saved[n] === S[n] && savedGen[n]) { meta.parts[n] = savedGen[n]; return; }
                 // Texte JSON : relu bien plus vite qu'un millier d'objets recopiés un à un par le navigateur.
-                entries[partKey(n)] = { gen: gen, json: JSON.stringify(S[n]) };
+                var json = JSON.stringify(S[n]);
+                entries[partKey(n)] = { gen: gen, json: json };
+                live.bytes = live.bytes || {}; live.bytes[n] = { of: S[n], len: json.length };
                 meta.parts[n] = gen; wrote[n] = S[n];
             });
             entries[cacheKey()] = meta;
@@ -762,12 +772,15 @@
             run(function (S, base) {
                 // Après une coupure, réessayer ce même formulaire ne crée pas un second versement.
                 var existing = S.paiements[pid];
+                // v118 : contrôle du montant sur l'état du client seul, comme les écritures (avant : index de
+                // toute la comptabilité du village reconstruit pendant l'appui sur « Valider »).
+                var CS = forClient(S, o.compteurId);
                 if (existing) {
                     if (existing.compteur_id !== o.compteurId || existing.montant !== amount || existing.statut !== 'valide') throw new Error('Ce versement a déjà été traité. Revenez au relevé.');
-                    return { updates: {}, paiementId: pid, apres: C.computeAccount(S, o.compteurId) };
+                    return { updates: {}, paiementId: pid, apres: C.computeAccount(CS, o.compteurId) };
                 }
-                check(amount, dueFor(C.invoiceAmountDue(S, o.compteurId, o.releve), cible()));
-                return C.buildInvoicePaymentOps(forClient(S, o.compteurId), Object.assign({}, base, values(amount)));
+                check(amount, dueFor(C.invoiceAmountDue(CS, o.compteurId, o.releve), cible()));
+                return C.buildInvoicePaymentOps(CS, Object.assign({}, base, values(amount)));
             }).then(function (result) {
                 saving = false;
                 var box = m.el.querySelector('.cui-box');

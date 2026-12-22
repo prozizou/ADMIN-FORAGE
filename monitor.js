@@ -364,12 +364,45 @@
             return t;
         };
 
+        // v118 : dernière action de l'utilisateur avant un blocage (bouton touché, saisie, choix, défilement,
+        // ouverture de la page), envoyée avec le blocage pour savoir QUELLE action est lente. Jamais le contenu
+        // d'une saisie : seulement le nom du champ.
+        var lastAction = { label: 'ouverture de la page', at: 0 };
+        var clip = function (t) { t = String(t || '').replace(/\s+/g, ' ').trim(); return t.length > 40 ? t.slice(0, 39) + '…' : t; };
+        var fieldName = function (n) {
+            return clip((n.getAttribute && (n.getAttribute('aria-label') || n.getAttribute('placeholder') || n.getAttribute('name'))) || n.id || (n.tagName || '').toLowerCase());
+        };
+        var describeTap = function (target) {
+            var n = target && target.closest ? target.closest('button, a, [role="button"], [data-action], select, input, textarea, label, summary') : null;
+            if (!n) return null;
+            var tag = (n.tagName || '').toLowerCase();
+            if (tag === 'input' || tag === 'select' || tag === 'textarea') return null;   // saisie / choix : voir plus bas
+            var text = clip(n.getAttribute('aria-label') || n.textContent || n.getAttribute('title') || '');
+            var act = n.getAttribute('data-action');
+            return 'appui « ' + (text || act || n.id || tag) + ' »' + (act && text && act !== text ? ' [' + clip(act) + ']' : '');
+        };
+        var setAction = function (label) { if (label) { lastAction.label = label; lastAction.at = pnow(); } };
+        if (root.document && root.document.addEventListener) {
+            root.document.addEventListener('click', function (e) { try { setAction(describeTap(e.target)); } catch (_) {} }, true);
+            root.document.addEventListener('input', function (e) { try { setAction('saisie « ' + fieldName(e.target) + ' »'); } catch (_) {} }, true);
+            root.document.addEventListener('change', function (e) {
+                try { var t = e.target; if (t && /^(select|input)$/i.test(t.tagName || '') && t.type !== 'text' && t.type !== 'search') setAction('choix « ' + fieldName(t) + ' »'); } catch (_) {}
+            }, true);
+            root.document.addEventListener('scroll', function () { lastAction.label = 'défilement'; lastAction.at = pnow(); }, { capture: true, passive: true });
+            root.document.addEventListener('visibilitychange', function () { if (root.document.visibilityState === 'visible') setAction('retour sur la page'); });
+        }
+        var actionBefore = function (startP) {
+            var ago = (startP == null ? pnow() : startP) - lastAction.at;
+            var when = ago < 1000 ? 'juste avant' : ago < 5000 ? '1 à 5 s avant' : ago < 30000 ? '5 à 30 s avant' : 'plus de 30 s avant';
+            return 'Après : ' + lastAction.label + ' (' + when + ')';
+        };
+
         // Blocages de l'interface : tâches longues (Chrome/Android), sinon dérive d'un minuteur.
         var longTasks = false;
         try {
             if (root.PerformanceObserver && (root.PerformanceObserver.supportedEntryTypes || []).indexOf('longtask') >= 0) {
                 new root.PerformanceObserver(function (list) {
-                    list.getEntries().forEach(function (e) { lag(e.duration - dialogTime(e.startTime, e.startTime + e.duration)); });
+                    list.getEntries().forEach(function (e) { lag(e.duration - dialogTime(e.startTime, e.startTime + e.duration), actionBefore(e.startTime)); });
                 }).observe({ type: 'longtask', buffered: true });
                 longTasks = true;
             }
@@ -379,7 +412,7 @@
             setInterval(function () {
                 var t = now(), p = pnow(), drift = t - last - 1000 - dialogTime(lastP, p);
                 last = t; lastP = p;
-                if (root.document && root.document.visibilityState === 'visible' && drift >= Math.max(CFG.lagMs, 700)) lag(drift);
+                if (root.document && root.document.visibilityState === 'visible' && drift >= Math.max(CFG.lagMs, 700)) lag(drift, actionBefore(p - drift - 1000));
             }, 1000);
         }
 
@@ -413,10 +446,11 @@
         });
     }
 
-    function lag(ms) {
+    function lag(ms, action) {
         if (!(ms >= CFG.lagMs)) return;
-        if (ms >= CFG.freezeMs) record('freeze', 'Interface gelée (≥ ' + Math.round(CFG.freezeMs / 1000) + ' s)', { dur: ms });
-        else record('lag', 'Interface bloquée (≥ ' + CFG.lagMs + ' ms)', { dur: ms });
+        // v118 : l'action qui a précédé le blocage voyage dans « path » (champ déjà autorisé par les règles).
+        if (ms >= CFG.freezeMs) record('freeze', 'Interface gelée (≥ ' + Math.round(CFG.freezeMs / 1000) + ' s)', { dur: ms, path: action });
+        else record('lag', 'Interface bloquée (≥ ' + CFG.lagMs + ' ms)', { dur: ms, path: action });
     }
 
     function openContext() {
