@@ -639,7 +639,7 @@ function loadDataForMonth(selection, opts) {
         if (currentActivePath !== thisPath) return;
         storeReleves = snap.val() || {};
         relevesReady = !Sync || Sync._state.connected === true;
-        if (window.AsuforCache) window.AsuforCache.write(cacheKey, storeReleves);
+        if (window.AsuforCache) (window.AsuforCache.writeSoon || window.AsuforCache.write)(cacheKey, storeReleves);
         document.getElementById('skeleton-loader').style.display = 'none';
         if (window.AsuforLoader) AsuforLoader.hide();
     }, !silent || !!(opts && opts.force) || !!unverifiedCache);
@@ -670,7 +670,7 @@ function syncAgents(force) {
     }
     return watchStatsSource('agents', P.agents, snap => {
         storeAgents = snap.val() || {};
-        if (window.AsuforCache) window.AsuforCache.write(cacheKey, storeAgents);
+        if (window.AsuforCache) (window.AsuforCache.writeSoon || window.AsuforCache.write)(cacheKey, storeAgents);
         renderAgentSpinner();
     }, !!force);
 }
@@ -1181,14 +1181,29 @@ function previousCycleOf(sel) {
  * @param {Array|null} items - relevés affichés (déjà calculés) ou null (période voisine : lecture archive)
  * @param {object|null} ids - {compteurId:true} pour restreindre (filtre agent/recherche) ; null = tous
  */
+// v118 (Suivi : blocages de 0,4 à 0,5 s à l'ouverture) : bilan de la période (compte de CHAQUE client) gardé
+// tant que la comptabilité (même objet d'état) et la période/le filtre sont les mêmes. Avant : recalculé à chaque
+// affichage de la liste (copie locale puis confirmation du serveur, retour sur la page…).
+const periodMemo = new WeakMap();
+function periodTotals(S, period) {
+    let byKey = periodMemo.get(S);
+    if (!byKey) { byKey = new Map(); periodMemo.set(S, byKey); }
+    const key = [period.cycle, period.start, period.end, period.startInclusive, period.compteurIds ? Object.keys(period.compteurIds).sort().join(',') : '*'].join('|');
+    let hit = byKey.get(key);
+    if (!hit) {
+        hit = { st: Compta.periodStats(S, period), payments: Compta.periodPayments(S, period) };
+        if (byKey.size >= 12) byKey.delete(byKey.keys().next().value);
+        byKey.set(key, hit);
+    }
+    return hit;
+}
 function periodFigures(sel, items, ids, S, ledger) {
     const W = getBackupWindows();
     if (ledger) {
         const isOpen = sel === 'actuel';
         const w = isOpen ? receiptMonthWindow(Date.now(), S) : (W.windows[sel] || { start: 0, end: Infinity });
         const period = { cycle: isOpen ? '__ouvert__' : sel, start: w.start, end: w.end, startInclusive: !!w.startInclusive, compteurIds: ids || undefined };
-        const st = Compta.periodStats(S, period);
-        const payments = Compta.periodPayments(S, period);
+        const { st, payments } = periodTotals(S, period);
         const periodLabel = isOpen ? 'Versements reçus ' + (w.startInclusive ? 'en ' : '') + w.label + '.' : 'Versements reçus pendant le cycle ' + monthLabelFR(sel) + '.';
         let problemes = st.problemes;
         let facture = st.facture, previsionnel = false;
@@ -1918,6 +1933,9 @@ if (editModal) {
 }
 
 function handleScroll() {
+    // v118 : fiche Détails / Paiements ouverte par-dessus : pas de cartes supplémentaires préparées derrière
+    // (avant : chargées pendant l'ouverture de la fiche, même fil d'exécution → écran bloqué).
+    if (document.body.classList.contains('customer-view-open')) return;
     const listElement = document.getElementById('scrollable-list');
     // v106 : le paquet suivant est préparé ~1,5 écran avant la fin, pour ne jamais attendre en bas de liste.
     const ahead = Math.max(600, window.innerHeight * 1.5);
