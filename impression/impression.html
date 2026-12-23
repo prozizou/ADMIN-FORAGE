@@ -682,6 +682,9 @@
             .replace(/'/g, '&#39;');
     };
 
+    // v120 (Suivi : écran gelé après « Imprimer ») : un seul formateur de dates (avant : 4 créés par facture,
+    // ~1 600 pour 393 factures — les deux tiers de la préparation de l'impression). Même texte (jj/mm/aaaa).
+    const DATE_FMT = new Intl.DateTimeFormat('fr-FR', { day:'2-digit', month:'2-digit', year:'numeric' });
     function formatSmartDates(dateReleve, selectedMonthStr, isOnlyArrieres) {
         let dRef;
         if (selectedMonthStr && selectedMonthStr !== "actuel") {
@@ -694,7 +697,7 @@
         const dDebut    = new Date(dRef.getFullYear(), dRef.getMonth() - 1, 1);
         const dFin      = new Date(dRef.getFullYear(), dRef.getMonth(),     1);
         const dEcheance = new Date(dRef.getFullYear(), dRef.getMonth(),    15);
-        const f = d => d.toLocaleDateString('fr-FR', { day:'2-digit', month:'2-digit', year:'numeric' });
+        const f = d => DATE_FMT.format(d);
         return { debut: f(dDebut), fin: f(dFin), echeance: f(dEcheance), date_edition: f(new Date()) };
     }
 

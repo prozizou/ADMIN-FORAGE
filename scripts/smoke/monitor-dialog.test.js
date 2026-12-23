@@ -13,6 +13,8 @@ const { server, newPage, migratedSeed, chromium } = require('./smoke.test.js');
         page.removeAllListeners('dialog');
         page.on('dialog', d => setTimeout(() => d.accept(), 1600));
         await ctx.addInitScript(() => {
+            // v120 : fenêtre d'impression simulée (bloquante 1,6 s, comme sur Android pendant le choix de l'imprimante).
+            window.print = function () { const t = performance.now(); while (performance.now() - t < 1600) {} };
             window.__monWrites = [];
             window.__ASUFOR_MONITOR = { flushMs: 200, writer: (path, data) => { window.__monWrites.push({ path, data }); return Promise.resolve(); } };
         });
@@ -24,6 +26,10 @@ const { server, newPage, migratedSeed, chromium } = require('./smoke.test.js');
         await page.waitForTimeout(5000);
         assert.deepEqual(await blocks(), [], 'confirmation et message : aucun blocage compté');
         console.log('✓ fenêtres de confirmation (3,2 s d’attente) : aucun blocage compté');
+        await page.evaluate(() => { window.__monWrites.length = 0; setTimeout(() => window.print(), 0); });
+        await page.waitForTimeout(3000);
+        assert.deepEqual(await blocks(), [], 'fenêtre d’impression : aucun blocage compté');
+        console.log('✓ fenêtre d’impression (1,6 s) : aucun blocage compté');
         await page.evaluate(() => { setTimeout(() => { const t = performance.now(); while (performance.now() - t < 700) {} }, 0); });
         await page.waitForTimeout(1500);
         const b = await blocks();
