@@ -675,5 +675,21 @@ if (REAL && fs.existsSync(REAL)) {
     });
 }
 
+test('v119 : bilan par étapes (periodStatsSteps) = bilan d\'un coup (periodStats), au centime près', () => {
+    const db = newDb();
+    clock = Date.parse('2026-06-30T12:00:00Z');
+    close(db, '2026-06', { c1: rel(0, 20), c2: rel(0, 7), c3: rel(0, 33) });
+    clock = Date.parse('2026-07-12T12:00:00Z');
+    pay(db, 'c1', 1234, { mode: 'wave' }); pay(db, 'c3', 99999, { mode: 'especes' });
+    for (const o of [{ cycle: '2026-06', start: 0, end: Date.parse('2026-07-01') }, { cycle: '__ouvert__', start: Date.parse('2026-07-01'), end: Infinity },
+        { cycle: '2026-06', start: 0, end: Infinity, compteurIds: { c1: true, c3: true } }]) {
+        const run = C.periodStatsSteps(state(db), o);
+        let steps = 0;
+        while (!run.step(0)) steps++;                  // un client par étape
+        assert.ok(steps >= 1, 'plusieurs étapes');
+        assert.deepStrictEqual(run.result(), C.periodStats(state(db), o));
+    }
+});
+
 console.log('\n' + passed + ' test(s) réussi(s), ' + failures.length + ' échec(s).');
 if (failures.length) process.exit(1);
