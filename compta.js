@@ -973,6 +973,16 @@
      * @returns {{facture, encaisse, arrieres, avances, ajustements, problemes, nb_paiements, par_mode}}
      */
     function periodStats(S, o) {
+        var run = periodStatsSteps(S, o);
+        while (!run.step(Infinity)) { /* tout d'un coup */ }
+        return run.result();
+    }
+    /**
+     * v119 : même calcul que periodStats, mais la boucle sur les comptes des clients (la partie coûteuse)
+     * avance par étapes : step(ms) travaille au plus ~ms millisecondes et renvoie true une fois fini ;
+     * result() rend alors exactement l'objet de periodStats. Permet à l'écran de ne pas se figer.
+     */
+    function periodStatsSteps(S, o) {
         S = normState(S);
         var end = o.end === undefined || o.end === Infinity ? Infinity : o.end;
         var asOf = end === Infinity ? null : end;
@@ -998,14 +1008,27 @@
         vals(S.factures).forEach(function (f) { ids[f.compteur_id] = true; });
         vals(S.paiements).forEach(function (p) { ids[p.compteur_id] = true; });
         var arrieres = 0, avances = 0;
-        Object.keys(ids).forEach(function (cid) {
-            if (!keep(cid)) return;
-            var acc = computeAccount(S, cid, asOf ? { asOf: asOf, cycleMax: o.cycle } : null);
-            arrieres += acc.arrieres; avances += acc.avance;
-        });
+        var cids = Object.keys(ids), next = 0;
+        var clock = function () { return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now(); };
         return {
-            facture: r0(facture), encaisse: r0(encaisse), arrieres: r0(arrieres), avances: r0(avances),
-            ajustements: r0(ajust), problemes: problemes, nb_paiements: nbPay, par_mode: parMode
+            step: function (ms) {
+                var t0 = ms === Infinity ? 0 : clock();
+                while (next < cids.length) {
+                    var cid = cids[next++];
+                    if (keep(cid)) {
+                        var acc = computeAccount(S, cid, asOf ? { asOf: asOf, cycleMax: o.cycle } : null);
+                        arrieres += acc.arrieres; avances += acc.avance;
+                    }
+                    if (ms !== Infinity && clock() - t0 >= ms) break;
+                }
+                return next >= cids.length;
+            },
+            result: function () {
+                return {
+                    facture: r0(facture), encaisse: r0(encaisse), arrieres: r0(arrieres), avances: r0(avances),
+                    ajustements: r0(ajust), problemes: problemes, nb_paiements: nbPay, par_mode: parMode
+                };
+            }
         };
     }
 
@@ -1050,6 +1073,6 @@
         buildProblemResolutionOps: buildProblemResolutionOps, buildClosureOps: buildClosureOps,
         buildMigrationOps: buildMigrationOps, buildArchiveCorrectionOps: buildArchiveCorrectionOps,
         buildSoldesRebuild: buildSoldesRebuild, checkSoldes: checkSoldes,
-        parseDate: parseDate, cycleWindows: cycleWindows, periodPayments: periodPayments, periodStats: periodStats, historicStats: historicStats
+        parseDate: parseDate, cycleWindows: cycleWindows, periodPayments: periodPayments, periodStats: periodStats, periodStatsSteps: periodStatsSteps, historicStats: historicStats
     };
 });

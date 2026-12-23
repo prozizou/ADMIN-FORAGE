@@ -332,6 +332,7 @@ function closeCustomerView() {
     document.body.classList.remove('customer-view-open');
     if (customerFocus && customerFocus.isConnected) customerFocus.focus({preventScroll:true});
     customerFocus = null;
+    watchLoadMore();                              // v118 : paquet suivant si le bas de liste est proche
 }
 function showCustomerView(key, view, push = true) {
     if (push) {
@@ -823,10 +824,10 @@ function scheduleStatisticsRender() {
         archiveStatus();
         // v115 (Suivi : écran figé ~0,4 s à l'ouverture) : les montants des cartes sont calculés par petits lots
         // (~12 ms) avant l'affichage, au lieu d'un seul bloc de 393 comptes.
-        warmCardFigures(() => {
+        warmCardFigures(() => warmPeriodTotals(() => {
             statisticsRenderQueued = false;
             window.applyFilter();
-        });
+        }));
     });
 }
 /** Contexte de calcul des cartes, identique à celui d'applyFilter (période, mode grand livre, archives). */
@@ -1185,10 +1186,63 @@ function previousCycleOf(sel) {
 // tant que la comptabilité (même objet d'état) et la période/le filtre sont les mêmes. Avant : recalculé à chaque
 // affichage de la liste (copie locale puis confirmation du serveur, retour sur la page…).
 const periodMemo = new WeakMap();
-function periodTotals(S, period) {
+function periodKey(period) {
+    // Mois courant : la période finit « maintenant » (à la milliseconde) — repère arrondi à la minute, sinon le bilan
+    // n'était jamais réutilisé. Les montants ne bougent qu'avec de nouvelles données, qui donnent un nouvel état
+    // (donc un nouveau calcul) ; seul un enregistrement daté dans le futur attendrait au plus une minute.
+    const end = period.cycle === '__ouvert__' && Number.isFinite(period.end) ? 'min' + Math.floor(period.end / 60000) : period.end;
+    return [period.cycle, period.start, end, period.startInclusive, period.compteurIds ? Object.keys(period.compteurIds).sort().join(',') : '*'].join('|');
+}
+function periodMemoFor(S) {
     let byKey = periodMemo.get(S);
     if (!byKey) { byKey = new Map(); periodMemo.set(S, byKey); }
-    const key = [period.cycle, period.start, period.end, period.startInclusive, period.compteurIds ? Object.keys(period.compteurIds).sort().join(',') : '*'].join('|');
+    return byKey;
+}
+/** Période du grand livre affichée pour `sel` ('actuel' ou cycle archivé), restreinte aux compteurs `ids`. */
+function ledgerPeriod(sel, S, ids) {
+    const isOpen = sel === 'actuel';
+    const w = isOpen ? receiptMonthWindow(Date.now(), S) : (getBackupWindows().windows[sel] || { start: 0, end: Infinity });
+    return { w, period: { cycle: isOpen ? '__ouvert__' : sel, start: w.start, end: w.end, startInclusive: !!w.startInclusive, compteurIds: ids || undefined } };
+}
+// v119 (Suivi : blocages de 0,3 à 0,45 s au changement de mois) : bilans de la période affichée et de la période
+// précédente (compte de chaque client) calculés par petits lots AVANT l'affichage, comme les montants des cartes.
+// Sans filtre agent/recherche seulement (avec un filtre, peu de comptes : calcul direct dans applyFilter).
+function warmPeriodTotals(done) {
+    try {
+        if (!displayReady() || !ComptaUI.isMigrated()) { done(); return; }
+        const agent = (document.getElementById('agent-spinner') || {}).value || 'all';
+        const search = ((document.getElementById('search-client') || {}).value || '').trim();
+        if (agent !== 'all' || search) { done(); return; }
+        const S = ComptaUI.getState();
+        const monthSel = (document.getElementById('month-filter') || {}).value || 'actuel';
+        const cutoff = (ComptaUI.getMigration() || {}).dernier_cycle || '';
+        const sels = [];
+        if (monthSel === 'actuel' || monthSel > cutoff) sels.push(monthSel);
+        const prevCycle = previousCycleOf(monthSel);
+        if (prevCycle && prevCycle > cutoff) sels.push(prevCycle);
+        const byKey = periodMemoFor(S);
+        const jobs = sels.map(sel => ledgerPeriod(sel, S, null).period).filter(p => !byKey.has(periodKey(p)));
+        let run = null;
+        (function slice() {
+            try {
+                if (ComptaUI.getState() !== S) { done(); return; }     // comptabilité changée entre-temps
+                const t0 = performance.now();
+                while (jobs.length && performance.now() - t0 < 12) {
+                    if (!run) run = Compta.periodStatsSteps(S, jobs[0]);
+                    if (run.step(12 - (performance.now() - t0))) {
+                        const period = jobs.shift();
+                        byKey.set(periodKey(period), { st: run.result(), payments: Compta.periodPayments(S, period) });
+                        run = null;
+                    }
+                }
+            } catch (e) { console.error(e); jobs.length = 0; }
+            if (jobs.length) setTimeout(slice, 0); else done();
+        })();
+    } catch (e) { console.error(e); done(); }
+}
+function periodTotals(S, period) {
+    const byKey = periodMemoFor(S);
+    const key = periodKey(period);
     let hit = byKey.get(key);
     if (!hit) {
         hit = { st: Compta.periodStats(S, period), payments: Compta.periodPayments(S, period) };
@@ -1198,11 +1252,9 @@ function periodTotals(S, period) {
     return hit;
 }
 function periodFigures(sel, items, ids, S, ledger) {
-    const W = getBackupWindows();
     if (ledger) {
         const isOpen = sel === 'actuel';
-        const w = isOpen ? receiptMonthWindow(Date.now(), S) : (W.windows[sel] || { start: 0, end: Infinity });
-        const period = { cycle: isOpen ? '__ouvert__' : sel, start: w.start, end: w.end, startInclusive: !!w.startInclusive, compteurIds: ids || undefined };
+        const { w, period } = ledgerPeriod(sel, S, ids);
         const { st, payments } = periodTotals(S, period);
         const periodLabel = isOpen ? 'Versements reçus ' + (w.startInclusive ? 'en ' : '') + w.label + '.' : 'Versements reçus pendant le cycle ' + monthLabelFR(sel) + '.';
         let problemes = st.problemes;
@@ -1774,6 +1826,7 @@ function updateLoadMore() {
     } else {
         btnLoadMore.style.display = "none";
     }
+    watchLoadMore();
 }
 
 window.openEditModal = function(key) {
@@ -1932,25 +1985,54 @@ if (editModal) {
     });
 }
 
-function handleScroll() {
-    // v118 : fiche Détails / Paiements ouverte par-dessus : pas de cartes supplémentaires préparées derrière
-    // (avant : chargées pendant l'ouverture de la fiche, même fil d'exécution → écran bloqué).
+// v119 (Suivi : blocages de 0,4 à 0,6 s pendant le défilement) : le défilement ne mesure plus la hauteur de la
+// page à chaque mouvement (mise en page de toute la liste forcée, ~1 s cumulée sur un défilement) :
+// - bouton « haut de page » : une mise à jour par image au plus ;
+// - paquet suivant : un observateur signale quand « Charger plus » approche (~1,5 écran avant), sans mesure.
+var scrollFrame = 0, topShown = null, listScrolled = 0;   // var : utilisables avant cette ligne (rendu anticipé)
+function updateTopButton() {
+    scrollFrame = 0;
+    // Position de la liste notée seulement quand ELLE défile (grand écran) : la lire à chaque fois forçait
+    // une mise en page complète, même sur téléphone où c'est la page qui défile.
+    const show = window.scrollY > 300 || listScrolled > 300;
+    if (show === topShown) return;
+    topShown = show;
+    document.getElementById('back-to-top').style.display = show ? 'block' : 'none';
+}
+function maybeLoadMore() {
+    // v118 : fiche Détails / Paiements ouverte par-dessus : pas de cartes supplémentaires préparées derrière.
     if (document.body.classList.contains('customer-view-open')) return;
+    if (currentFilteredData.length > displayLimit) window.loadMore();
+}
+var nearEndObservers = null;
+function watchLoadMore() {
+    const btn = document.getElementById('btn-load-more');
+    if (!btn || !window.IntersectionObserver) return;
+    if (!nearEndObservers) {
+        const ahead = Math.round(Math.max(600, window.innerHeight * 1.5));
+        const cb = entries => { if (entries.some(e => e.isIntersecting)) maybeLoadMore(); };
+        // Grand écran (liste dans son propre cadre qui défile) : le bouton compte dès qu'il y devient visible.
+        nearEndObservers = [new IntersectionObserver(cb, { rootMargin: `0px 0px ${ahead}px 0px` })];
+    }
+    // Ré-observé après chaque paquet : signalé de nouveau si le bouton est encore proche.
+    nearEndObservers.forEach(o => { o.unobserve(btn); o.observe(btn); });
+}
+function handleScroll(e) {
+    if (e && e.currentTarget && e.currentTarget !== window) listScrolled = e.currentTarget.scrollTop;
+    if (!scrollFrame) scrollFrame = requestAnimationFrame(updateTopButton);
+    if (window.IntersectionObserver) return;
+    // Navigateur sans observateur : ancienne mesure.
     const listElement = document.getElementById('scrollable-list');
-    // v106 : le paquet suivant est préparé ~1,5 écran avant la fin, pour ne jamais attendre en bas de liste.
     const ahead = Math.max(600, window.innerHeight * 1.5);
     const isBottomWindow = (window.innerHeight + window.scrollY) >= document.body.offsetHeight - ahead;
     const isBottomDiv = listElement && (listElement.scrollTop + listElement.clientHeight) >= listElement.scrollHeight - ahead;
-    const topBtn = document.getElementById('back-to-top');
-    if (window.scrollY > 300 || (listElement && listElement.scrollTop > 300)) topBtn.style.display = "block";
-    else topBtn.style.display = "none";
-    if ((isBottomWindow || isBottomDiv) && currentFilteredData.length > displayLimit) window.loadMore();
+    if (isBottomWindow || isBottomDiv) maybeLoadMore();
 }
 
-window.addEventListener('scroll', handleScroll);
+window.addEventListener('scroll', handleScroll, { passive: true });
 document.addEventListener("DOMContentLoaded", () => {
     const listSection = document.getElementById('scrollable-list');
-    if (listSection) listSection.addEventListener('scroll', handleScroll);
+    if (listSection) listSection.addEventListener('scroll', handleScroll, { passive: true });
 });
 
 // Écouteur d'état d'authentification requis pour valider les droits de lecture Realtime Database
