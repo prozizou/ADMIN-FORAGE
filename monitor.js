@@ -347,7 +347,8 @@
         // le compte dans la tâche en cours : il est retiré de la durée mesurée.
         var dialogs = [];
         var pnow = function () { return root.performance && root.performance.now ? root.performance.now() : now(); };
-        ['alert', 'confirm', 'prompt'].forEach(function (name) {
+        // v120 : la fenêtre d'impression (window.print) aussi — l'utilisateur choisit son imprimante.
+        ['alert', 'confirm', 'prompt', 'print'].forEach(function (name) {
             var orig = root[name];
             if (typeof orig !== 'function' || orig.__asuforDialog) return;
             var wrapped = function () {
