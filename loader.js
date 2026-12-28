@@ -37,8 +37,13 @@
         'align-items:center;justify-content:center;',
         'background:rgba(10,15,28,0.72);backdrop-filter:blur(6px);',
         '-webkit-backdrop-filter:blur(6px);opacity:0;pointer-events:none;',
-        'transition:opacity .22s ease;font-family:Inter,system-ui,-apple-system,sans-serif;}',
-        '#' + ROOT_ID + '.on{opacity:1;pointer-events:auto;}',
+        // v121 (Suivi : blocages sur Statistiques) : masqué, l'écran restait posé sur la page (transparent) avec
+        // son flou et ses deux animations en boucle — la page entière était recalculée et redessinée à chaque
+        // image, en permanence. Masqué = invisible (après le fondu) et animations arrêtées.
+        'visibility:hidden;transition:opacity .22s ease,visibility 0s linear .22s;',
+        'font-family:Inter,system-ui,-apple-system,sans-serif;}',
+        '#' + ROOT_ID + '.on{opacity:1;pointer-events:auto;visibility:visible;transition:opacity .22s ease,visibility 0s;}',
+        '#' + ROOT_ID + ':not(.on) .al-spin,#' + ROOT_ID + ':not(.on) .al-bar > i{animation:none;}',
         '#' + ROOT_ID + ' .al-card{width:88%;max-width:320px;padding:28px 26px;',
         'border-radius:20px;background:rgba(30,41,59,0.9);',
         'border:1px solid rgba(255,255,255,0.1);',
@@ -53,7 +58,9 @@
         'background:rgba(255,255,255,0.08);}',
         '#' + ROOT_ID + ' .al-bar > i{display:block;height:100%;width:40%;border-radius:4px;',
         'background:linear-gradient(90deg,#0ea5e9,#38bdf8);animation:albar 1.1s ease-in-out infinite;}',
-        '@keyframes albar{0%{margin-left:-40%;}50%{margin-left:60%;}100%{margin-left:100%;}}',
+        // Barre animée par translation (sans recalcul de la mise en page) : mêmes positions qu'avant (marge −40 %,
+        // 60 %, 100 % de la barre = −100 %, 150 %, 250 % de sa largeur de 40 %).
+        '@keyframes albar{0%{transform:translateX(-100%);}50%{transform:translateX(150%);}100%{transform:translateX(250%);}}',
         '#' + ROOT_ID + '.slow .al-spin{display:none;}',
         '#' + ROOT_ID + '.slow .al-bar{display:none;}',
         '#' + ROOT_ID + '.slow .al-icon{font-size:34px;margin-bottom:12px;display:block;}',

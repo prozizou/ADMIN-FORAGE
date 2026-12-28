@@ -348,6 +348,18 @@ async function main() {
             await page.evaluate(() => [...document.querySelectorAll('#asufor-loader-root .al-btn')].find(b => /Continuer/.test(b.textContent)).click());
             await page.waitForFunction(() => !document.getElementById('asufor-loader-root').classList.contains('on'));
         });
+        await check('v121 : écran de chargement masqué = invisible et sans animation (la page n\u2019est plus redessinée en boucle) ; réaffiché = animé', async () => {
+            const state = () => page.evaluate(() => { const r = document.getElementById('asufor-loader-root'); return { visibility: getComputedStyle(r).visibility, anims: r.getAnimations({ subtree: true }).filter(a => a.animationName).length }; });
+            await page.waitForFunction(() => getComputedStyle(document.getElementById('asufor-loader-root')).visibility === 'hidden', null, { timeout: 3000 });
+            assert.deepStrictEqual(await state(), { visibility: 'hidden', anims: 0 });
+            await page.evaluate(() => window.AsuforLoader.show('Test'));
+            await page.waitForFunction(() => document.getElementById('asufor-loader-root').classList.contains('on'));
+            const shown = await state();
+            assert.strictEqual(shown.visibility, 'visible'); assert.ok(shown.anims >= 2, 'spinner et barre animés : ' + shown.anims);
+            await page.evaluate(() => window.AsuforLoader.hide());
+            await page.waitForFunction(() => getComputedStyle(document.getElementById('asufor-loader-root')).visibility === 'hidden', null, { timeout: 3000 });
+            assert.strictEqual((await state()).anims, 0);
+        });
         await ctx.close();
     }
 
