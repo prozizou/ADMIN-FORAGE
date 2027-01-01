@@ -336,7 +336,10 @@
         const firebaseConfig = window.ASUFOR_FIREBASE_CONFIG;
 
         // Lecture protégée (délai maximal + nouvelles tentatives, voir sync.js) : jamais de chargement infini.
-        const sget = (r) => window.AsuforSync ? window.AsuforSync.safeGet(get, r) : get(r);
+        const sget = (r, opts) => window.AsuforSync ? window.AsuforSync.safeGet(get, r, opts) : get(r);
+        // v122 (Suivi du 31/12 : clôture en 3G) : la comptabilité entière (~1,2 Mo) ne se lit pas en 9 s sur un
+        // réseau lent — chaque essai était abandonné puis relancé depuis zéro. Lectures de la clôture : 60 s.
+        const BIG_READ = { timeout: 60000, retries: 1 };
 
         const app  = initializeApp(firebaseConfig);
         const db   = getDatabase(app);
@@ -370,7 +373,7 @@
         const CP = window.Compta.pathsFor(P.base || P.compteurs.replace(/\/compteurs$/, ''));
         async function readLedger() {
             const names = ['factures', 'paiements', 'affectations', 'ajustements', 'soldes'];
-            const snaps = await Promise.all(names.map(n => sget(ref(db, CP[n]))));
+            const snaps = await Promise.all(names.map(n => sget(ref(db, CP[n]), BIG_READ)));
             const st = {};
             names.forEach((n, i) => { st[n] = snaps[i].val() || {}; });
             return window.Compta.normState(st);
@@ -678,6 +681,29 @@
         let maintenanceAttempts = 0;
         const MAX_MAINTENANCE_ATTEMPTS = 3;
 
+        // v122 (Suivi du 31/12 : écran figé 6,8 s pendant la clôture) : le calcul (Compta.buildClosureOps, même
+        // code) tourne en arrière-plan ; la page reste vivante. Sans Worker (ou s'il ne se charge pas) : calcul
+        // sur la page, comme avant. Les identifiants d'audit sont préparés ici, dans l'ordre d'utilisation.
+        function buildClosure(ledger, opts) {
+            const direct = () => window.Compta.buildClosureOps(ledger, Object.assign({}, opts, { newId: () => push(ref(db, CP.audit)).key }));
+            if (typeof Worker === 'undefined') return Promise.resolve().then(direct);
+            const ids = [];
+            for (let i = Object.keys(opts.compteurs || {}).length + 8; i > 0; i--) ids.push(push(ref(db, CP.audit)).key);
+            return new Promise((resolve, reject) => {
+                let worker;
+                try { worker = new Worker('../closure-worker.js'); } catch (_) { resolve(Promise.resolve().then(direct)); return; }
+                worker.onmessage = (event) => {
+                    worker.terminate();
+                    const r = event.data || {};
+                    if (r.ok) { resolve({ updates: r.updates, keys: r.keys, resume: r.resume }); return; }
+                    const err = new Error(r.message); err.metier = r.metier; reject(err);
+                };
+                // Script d'arrière-plan introuvable (ancien cache, hors ligne…) : calcul sur la page.
+                worker.onerror = (event) => { if (event && event.preventDefault) event.preventDefault(); worker.terminate(); resolve(Promise.resolve().then(direct)); };
+                worker.postMessage({ ledger, opts, ids });
+            });
+        }
+
         window.runMaintenance = async function () {
             if (!navigator.onLine) {
                 alert("Vous êtes hors ligne. Action impossible.");
@@ -733,7 +759,8 @@
                     throw new Error(`Le cycle ${cycleKey} a DÉJÀ été archivé le ${existingBackup.val().date_sauvegarde || '(date inconnue)'}. Clôture annulée pour protéger l'archive existante.`);
                 }
 
-                const sourceSnap = await sget(ref(db, P.compteurs));
+                log.textContent = "Lecture des relevés… (ne fermez pas la page)";
+                const sourceSnap = await sget(ref(db, P.compteurs), BIG_READ);
 
                 if (!sourceSnap.exists()) {
                     throw new Error("La base de données est vide. Rien à archiver.");
@@ -754,16 +781,19 @@
                 if (!migSnap.exists()) {
                     throw new Error("Migration comptable requise : ouvrez Statistiques et lancez « Migrer » (président) avant la première clôture.");
                 }
+                log.textContent = "Lecture de la comptabilité… (réseau lent : jusqu'à une minute)";
                 const ledger = await readLedger();
-                const { updates, keys, resume } = window.Compta.buildClosureOps(ledger, {
+                log.textContent = `Calcul de la clôture (${Object.keys(data).length} clients)…`;
+                const { updates, keys, resume } = await buildClosure(ledger, {
                     paths: CP, cycleKey: cycleKey, compteurs: data,
                     now: new Date().toISOString(), dateLabel: now.toLocaleString('fr-FR'),
-                    user: currentUser(), newId: () => push(ref(db, CP.audit)).key
+                    user: currentUser()
                 });
 
                 // Anti-concurrence : si un paiement / un relevé a modifié les compteurs pendant la
                 // préparation, l'archive préparée serait périmée → on s'arrête sans rien écrire.
-                const recheck = await sget(ref(db, P.compteurs));
+                log.textContent = "Vérification et enregistrement…";
+                const recheck = await sget(ref(db, P.compteurs), BIG_READ);
                 if (JSON.stringify(recheck.val()) !== JSON.stringify(data)) {
                     throw new Error("Les compteurs ont été modifiés pendant la préparation de la clôture (paiement, relevé…). Rien n'a été écrit : relancez la clôture.");
                 }
@@ -818,7 +848,9 @@
 
             } catch (e) {
                 console.error('Erreur maintenance :', e);
-                log.textContent = "Erreur : " + e.message;
+                log.textContent = e && e.code === 'TIMEOUT'
+                    ? "Erreur : connexion trop lente, la clôture n'a pas pu lire toutes les données. Rien n'a été modifié : réessayez (de préférence avec un meilleur réseau)."
+                    : "Erreur : " + e.message;
                 log.style.color = "var(--danger)";
                 btn.textContent = "Réessayer";
                 btn.disabled = false;

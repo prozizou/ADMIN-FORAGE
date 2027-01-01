@@ -924,6 +924,47 @@ async function main() {
             await page.context().close();
         }
         {
+            const { page, errors } = await open(mk());
+            await check('v122 : calcul de la clôture en arrière-plan = calcul sur la page (mêmes écritures, mêmes identifiants)', async () => {
+                const same = await page.evaluate(async () => {
+                    const P = window.ForageContext.paths();
+                    const db = window.__DB.tree;
+                    const get = (path) => path.split('/').reduce((o, k) => (o || {})[k], db);
+                    const paths = window.Compta.pathsFor(P.base || P.compteurs.replace(/\/compteurs$/, ''));
+                    const ledger = window.Compta.normState({ factures: get(paths.factures) || {}, paiements: get(paths.paiements) || {}, affectations: get(paths.affectations) || {}, ajustements: get(paths.ajustements) || {}, soldes: get(paths.soldes) || {} });
+                    const compteurs = get(P.compteurs);
+                    const opts = { paths, cycleKey: '2099-01', compteurs, now: '2099-01-31T10:00:00.000Z', dateLabel: 'x', user: { uid: 'u1', nom: 'P', role: 'président' } };
+                    const ids = Array.from({ length: 40 }, (_, i) => 'id' + String(i).padStart(4, '0'));
+                    const q = ids.slice();
+                    const direct = window.Compta.buildClosureOps(JSON.parse(JSON.stringify(ledger)), Object.assign({}, opts, { newId: () => q.shift() }));
+                    const viaWorker = await new Promise((resolve) => {
+                        const w = new Worker('../closure-worker.js');
+                        w.onmessage = (e) => { w.terminate(); resolve(e.data); };
+                        w.postMessage({ ledger, opts, ids });
+                    });
+                    return { ok: viaWorker.ok, eq: JSON.stringify(viaWorker.updates) === JSON.stringify(direct.updates) && JSON.stringify(viaWorker.resume) === JSON.stringify(direct.resume), n: Object.keys(direct.updates).length };
+                });
+                assert.ok(same.ok, 'le calcul en arrière-plan répond');
+                assert.ok(same.n > 5, 'écritures construites : ' + same.n);
+                assert.ok(same.eq, 'mêmes écritures qu’avec le calcul sur la page');
+            });
+            await check('aucune erreur JavaScript (clôture en arrière-plan)', () => assert.deepStrictEqual(errors, []));
+            await page.context().close();
+        }
+        {
+            const { page, errors } = await open(mk());
+            await check('v122 : script d’arrière-plan introuvable → clôture calculée sur la page, réussie', async () => {
+                await page.route('**/closure-worker.js', r => r.fulfill({ status: 404, body: '' }));
+                await run(page);
+                await page.waitForFunction(() => /MAINTENANCE RÉUSSIE/.test(document.getElementById('log-msg').textContent), null, { timeout: 8000 });
+                const t = await db(page);
+                assert.ok(t.Asufor[FA].factures[cycle + '_c1']);
+                assert.strictEqual(await page.evaluate(() => window.__DB.writes.length), 1);
+            });
+            await check('aucune erreur JavaScript (secours sans arrière-plan)', () => assert.deepStrictEqual(errors.filter(e => !/closure-worker|404/.test(e)), []));
+            await page.context().close();
+        }
+        {
             const { page } = await open(mk({ sansMigration: true }));
             await check('clôture SANS migration comptable : refusée avec message, rien d\'écrit', async () => {
                 await run(page);
