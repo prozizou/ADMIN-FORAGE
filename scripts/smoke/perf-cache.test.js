@@ -53,7 +53,7 @@ const FAKE_SDK = 'export const initializeApp = () => ({}); export const getApps 
             // Hors ligne : la page s'ouvre quand même (avec paramètres d'URL).
             await ctx.setOffline(true);
             await page.goto(base + '/index.html?source=pwa');
-            assert.match(await page.title(), /Satigué|ASUFOR|Connexion/i);
+            assert.match(await page.title(), /Sat-eau|Satigué|ASUFOR|Connexion/i);
             await ctx.setOffline(false);
             console.log('  ✓ service worker : pages et SDK depuis le cache, ouverture hors ligne');
             await ctx.close();

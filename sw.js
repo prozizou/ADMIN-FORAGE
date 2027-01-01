@@ -1,4 +1,4 @@
-// sw.js — Service Worker Satigué Eau
+// sw.js — Service Worker Sat-eau
 //
 // Stratégie (v93, d'après le Suivi technique : 11 à 14 s par ouverture de page en 3G) :
 //  • App shell (pages, scripts, styles, icônes locaux, liste APP_SHELL) : CACHE D'ABORD.
@@ -17,7 +17,7 @@
 //    Le changement de sw.js déclenche l'installation de la nouvelle version, puis pwa.js
 //    recharge la page automatiquement (controllerchange).
 
-const CACHE_NAME = 'asufor-cache-v122';
+const CACHE_NAME = 'asufor-cache-v123';
 // SDK Firebase : URL versionnées immuables, cache conservé d'une version de l'app à l'autre.
 const SDK_CACHE = 'asufor-firebase-sdk';
 
@@ -128,7 +128,7 @@ function offlineResponse(req) {
             off || new Response(
                 '<!doctype html><meta charset="utf-8"><title>Hors ligne</title>' +
                 '<body style="font-family:system-ui;text-align:center;padding:48px;background:#0f172a;color:#fff">' +
-                '<h2>📡 Hors ligne</h2><p>Reconnectez-vous pour accéder à Satigué Eau.</p></body>',
+                '<h2>📡 Hors ligne</h2><p>Reconnectez-vous pour accéder à Sat-eau.</p></body>',
                 { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
             )
         );

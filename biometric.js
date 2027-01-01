@@ -233,7 +233,7 @@
         }).then(function (userId) {
             return navigator.credentials.create({
                 publicKey: {
-                    rp: { name: 'Satigué Eau', id: window.location.hostname },
+                    rp: { name: 'Sat-eau', id: window.location.hostname },
                     user: { id: userId, name: String(session.email || 'utilisateur'), displayName: String(session.nom || session.email || 'Utilisateur') },
                     challenge: randomBytes(32),
                     pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
