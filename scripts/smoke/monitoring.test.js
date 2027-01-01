@@ -127,7 +127,7 @@ const day = (d = new Date()) => d.getFullYear() + '-' + String(d.getMonth() + 1)
             const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btn-json')]);
             const fs = require('fs');
             const json = JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
-            assert.match(dl.suggestedFilename(), /^suivi-asufor-\d{4}-\d{2}-\d{2}\.json$/);
+            assert.match(dl.suggestedFilename(), /^suivi-sateau-\d{4}-\d{2}-\d{2}\.json$/);
             assert.equal(json.format, 'asufor-suivi-technique/1');
             assert.equal(json.chiffres_cles.plantages, 4);
             assert.equal(json.problemes[0].type, 'crash'); assert.equal(json.problemes[0].nombre, 4); assert.equal(json.problemes[0].trace, 'at clients.js:10');
