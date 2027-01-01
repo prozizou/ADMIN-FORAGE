@@ -6,7 +6,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
-    <meta name="apple-mobile-web-app-title" content="Satigué Eau">
+    <meta name="apple-mobile-web-app-title" content="Sat-eau Admin">
     <link rel="apple-touch-icon" href="../icons/apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="../icons/favicon-32.png">
     <link rel="icon" type="image/png" sizes="16x16" href="../icons/favicon-16.png">
@@ -16,7 +16,7 @@
     <meta charset="UTF-8">
     <script src="../monitor.js" data-app="admin"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Suivi technique – Satigué Eau</title>
+    <title>Suivi technique – Sat-eau Admin</title>
     <script src="../biometric.js"></script>
     <script src="../security.js"></script>
     <script src="../loader.js"></script>
@@ -526,7 +526,7 @@
 
     function exportName() {
         const a = el('f-app').value ? '-' + el('f-app').value : '';
-        return 'suivi-asufor' + a + '-' + dayKey(new Date()) + '.json';
+        return 'suivi-sateau' + a + '-' + dayKey(new Date()) + '.json';
     }
 
     async function doExport(mode) {
@@ -542,7 +542,7 @@
         const blob = new Blob([text], { type: 'application/json' });
         const file = typeof File === 'function' ? new File([blob], exportName(), { type: 'application/json' }) : null;
         if (mode === 'share' && file && navigator.canShare && navigator.canShare({ files: [file] })) {
-            try { await navigator.share({ files: [file], title: 'Suivi technique ASUFOR' }); el('x-status').textContent = 'Fichier partagé (' + kb + ' Ko).'; return; }
+            try { await navigator.share({ files: [file], title: 'Suivi technique Sat-eau' }); el('x-status').textContent = 'Fichier partagé (' + kb + ' Ko).'; return; }
             catch (e) { if (e && e.name === 'AbortError') return; }
         }
         const url = URL.createObjectURL(blob);

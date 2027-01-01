@@ -117,7 +117,7 @@ let currentUser = 'Trésorier/Admin';
 // ✅ Branding par forage : nom affiché (en-tête, titre, PDF impayés) résolu
 // depuis Asufor/{forageKey}/config.nom, jamais "Diandioly" en dur — chaque
 // village doit voir son propre nom.
-let forageBranding = 'Satigué Eau';
+let forageBranding = 'Sat-eau';
 function loadForageBranding() {
     watchStatsSource('config', P.config, snap => {
         const cfg = snap.exists() ? snap.val() : {};

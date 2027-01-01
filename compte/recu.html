@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <script src="../monitor.js" data-app="admin"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Satigué Eau – Reçu de paiement</title>
+    <title>Sat-eau Admin – Reçu de paiement</title>
     <link rel="icon" type="image/png" sizes="32x32" href="../icons/favicon-32.png">
     <script src="../biometric.js"></script>
     <script src="../security.js"></script>
@@ -95,7 +95,7 @@ onAuthStateChanged(auth, async (user) => {
             ${p.statut !== 'valide' ? '<div class="void">ANNULÉ</div>' : ''}
             <div class="head">
                 <img src="../icons/logo.png" alt="">
-                <h1>${esc(cfg.nom || 'Satigué Eau')}</h1>
+                <h1>${esc(cfg.nom || 'Sat-eau')}</h1>
                 <div class="t">${esc(cfg.siege || '')}${cfg.telephone ? ' · Tél. ' + esc(cfg.telephone) : ''}</div>
             </div>
             <div class="num">REÇU DE PAIEMENT N° ${esc(p.numero_recu)}</div>

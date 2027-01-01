@@ -1,8 +1,8 @@
 {
   "id": "/satigue-eau",
-  "name": "Satigué Eau — Gestion de l'Eau",
-  "short_name": "S.E",
-  "description": "Application de gérance rurale de l'eau Satigué Eau : relevés de compteurs, facturation, arriérés, statistiques et impression.",
+  "name": "Sat-eau Admin",
+  "short_name": "Sat-eau Admin",
+  "description": "Sat-eau Admin (Satigué Eau), gestion rurale de l'eau : relevés de compteurs, facturation, arriérés, statistiques et impression.",
   "start_url": "index.html?source=pwa",
   "scope": "./",
   "display": "standalone",
@@ -58,7 +58,7 @@
       "sizes": "1080x1920",
       "type": "image/png",
       "form_factor": "narrow",
-      "label": "Accueil Satigué Eau"
+      "label": "Accueil Sat-eau Admin"
     }
   ],
   "shortcuts": [
