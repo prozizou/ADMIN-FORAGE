@@ -418,8 +418,14 @@ window.exportCSV = function() {
 
 // ✅ v2 : libellé humain ("Août 2026 — Archive") au lieu du format technique
 // "Archive : 2026-08" — plus clair pour un responsable non technicien.
+// v121 : libellé gardé en mémoire (recalculé pour chaque archive à chaque mise à jour du sélecteur).
+const monthLabelMemo = new Map();
 function monthLabelFR(cycle) {
     if (!cycle || cycle === 'actuel') return 'Données actuelles';
+    if (!monthLabelMemo.has(cycle)) monthLabelMemo.set(cycle, monthLabelText(cycle));
+    return monthLabelMemo.get(cycle);
+}
+function monthLabelText(cycle) {
     const [y, m] = cycle.split('-');
     const d = new Date(parseInt(y, 10), parseInt(m, 10) - 1, 1);
     const label = d.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
@@ -1557,6 +1563,10 @@ document.getElementById('releves-list').addEventListener('click', event => {
 // v113 (Suivi : écran figé 0,3 à 1,2 s sur les téléphones modestes) : un lot s'arrête dès ~12 ms de travail,
 // et une carte inchangée est reprise telle quelle, sans reconstruire son HTML.
 const RENDER_BATCH = 60;
+// v121 : formateurs créés une fois (mêmes textes que toLocaleString() / toLocaleDateString()).
+const NUM_FMT = new Intl.NumberFormat();
+const DAY_FMT = new Intl.DateTimeFormat();
+const dayLabel = v => { const d = new Date(v); return isNaN(d) ? d.toLocaleDateString() : DAY_FMT.format(d); };
 const RENDER_BUDGET_MS = 12;
 let renderGen = 0, renderBusy = false, renderedData = null, renderedCount = 0;
 const nextSlice = fn => setTimeout(fn, 0);
@@ -1590,14 +1600,15 @@ function renderList(opts) {
         candidate.innerHTML = draft.innerHTML;
         candidate.dataset.counterId = key;
         compactActions(candidate, key);
-        const markup = candidate.innerHTML;
+        // v121 (Suivi : blocages 1 à 5 s après le choix d'un mois) : la carte construite est reprise telle quelle
+        // (avant : relue en texte puis réanalysée, deux fois le travail par carte). Une carte existante garde sa
+        // place dans la page et reçoit le nouveau contenu.
         const card = previous || candidate;
-        if (previous && (previous.__asuforMarkup !== markup || previous.className !== candidate.className)) {
+        if (previous) {
             previous.className = candidate.className;
-            previous.innerHTML = markup;
-            fresh.push(previous);
-        } else if (!previous) fresh.push(candidate);
-        card.__asuforMarkup = markup;
+            previous.replaceChildren(...candidate.childNodes);
+        }
+        fresh.push(card);
         card.__asuforSource = source;
         placeCard(card);
     }
@@ -1735,7 +1746,7 @@ function renderList(opts) {
             : '';
 
         let auditHtml = item.last_modified_by
-            ? `<span class="audit-trail">${CardUI.icon('history')}Modifié par ${esc(item.last_modified_by)} le ${new Date(item.last_modified_at).toLocaleDateString()}</span>`
+            ? `<span class="audit-trail">${CardUI.icon('history')}Modifié par ${esc(item.last_modified_by)} le ${dayLabel(item.last_modified_at)}</span>`
             : '';
 
         // Badge relevé affiché quand le filtre "Relevés uniquement" est actif
@@ -1781,7 +1792,7 @@ function renderList(opts) {
         const [tone, statusText] = factStatut || (isPaid ? ['paid', 'Payé'] : late ? ['late', 'Impayé · en retard'] : ['open', 'Impayé']);
         div.innerHTML = `
             ${CardUI.pane(tone, CardUI.monthChip(currentSelection),
-                `<span class="citem-amt" title="${isPaid ? 'Montant payé (facture + arriérés réglés)' : 'Reste à payer'}">${displayAmount.toLocaleString()} F</span>`,
+                `<span class="citem-amt" title="${isPaid ? 'Montant payé (facture + arriérés réglés)' : 'Reste à payer'}">${NUM_FMT.format(displayAmount)} F</span>`,
                 isPaid ? 'Payé' : 'Reste à payer')}
             <div class="citem-body">
                 <div class="citem-main"><span class="citem-name">${esc(item.name || 'Inconnu')}${relevesBadge}</span></div>
